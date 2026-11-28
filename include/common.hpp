@@ -6,6 +6,10 @@
 #include <vector>
 #include <source_location>
 
+// simple wrapper for std::visit because STL doesnt provide useful shit
+template<class... Ts> struct overloaded : Ts... { using Ts::operator()...; };
+template<class... Ts> overloaded(Ts...) -> overloaded<Ts...>;
+
 struct File {
   std::string name;
   std::string content;
@@ -109,11 +113,25 @@ inline void unreachable(std::string_view msg = "", std::source_location loc = st
 #define BASH_RESET "\e[0m"
 
 template <typename... Args>
+inline void log_err(std::format_string<Args...> fmt, Args &&... args)
+{
+  eprint(BASH_RED "ERROR: " BASH_RESET);
+  eprintln(fmt, std::forward<Args>(args)...);
+}
+
+template <typename... Args>
 [[noreturn]]
 inline void panic(std::format_string<Args...> fmt, Args &&...args)
 {
-  eprint(BASH_RED "FATAL" BASH_RESET ": ");
+  eprint(BASH_RED "fatal" BASH_RESET ": ");
   eprintln(fmt, std::forward<Args>(args)...);
+  eprintln("compilation terminated.");
+  std::exit(1);
+}
+
+[[noreturn]]
+inline void panic()
+{
   eprintln("compilation terminated.");
   std::exit(1);
 }

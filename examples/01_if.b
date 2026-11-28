@@ -2,13 +2,13 @@
 
 main()
 {
-  extrn printf;
-  if (1) printf("true");
-  else printf("false");
+  extrn puts;
+  if (1) puts("true");
+  else puts("false");
 
-  if (1) printf("if");
-  else if (2) printf("else if");
-  else printf("else");
+  if (1) puts("if");
+  else if (2) puts("else if");
+  else puts("else");
 
   if (1) {}
   if (1) {} else {}

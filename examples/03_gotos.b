@@ -1,13 +1,13 @@
 main()
 {
-  extrn printf;
+  extrn puts;
 
   if (1) goto label1;
   else goto label2;
 
 label1:
-  printf("label1");
+  puts("label1");
 label2: {
-  printf("label2");
+  puts("label2");
 }
 }

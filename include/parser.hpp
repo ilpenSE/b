@@ -120,10 +120,6 @@ class Parser {
     std::string msg = std::format(fmt, std::forward<Args...>(args)...);
     const Token *tok = opts.tok ? opts.tok : &m_tok;
     auto l = m_tu.line(tok->row);
-
-    if (m_nerr == 0) {
-      eprintln("In file {}:", m_tu.name);
-    }
     eprintln("{}:{}:{}: error: {}", m_tu.name, tok->row + 1, tok->col, msg);
     eprintln("{:5} | {}", tok->row + 1, l);
     eprintln("      | {}{}", std::string(tok->col + opts.off, ' '), std::string(std::max<size_t>(opts.len, 1), '^'));

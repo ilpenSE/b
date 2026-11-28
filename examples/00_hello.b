@@ -1,6 +1,6 @@
 /* Simple Hello, World program */
 
 main() {
-  extrn printf;
-  printf("Hello, World!");
+  extrn puts;
+  puts("Hello, World!");
 }
