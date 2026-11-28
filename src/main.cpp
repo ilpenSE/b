@@ -1,9 +1,10 @@
 #include "common.hpp"
+#include "flag.hpp"
 #include "lexer.hpp"
 #include "parser.hpp"
+#include "ir.hpp"
 #include <string_view>
 #include <vector>
-#include "flag.hpp"
 
 void dump_ast(const Node *e, int depth = 0);
 
@@ -59,7 +60,19 @@ int main(int argc, char **argv)
       println("AST of program '{}':", f.name);
       dump_ast(program);
       println("\n");
+      continue;
     }
+
+    IR irg;
+    std::string ir = irg.generate(std::get<Program>(*program));
+
+    if (p.has("--emit-ir")) {
+      println("Intermediate representation of '{}':", f.name);
+      println("{}\n\n", ir);
+      continue;
+    }
+
+    // TODO: Codegen
   }
 }
 
