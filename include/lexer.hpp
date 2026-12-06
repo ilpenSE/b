@@ -3,6 +3,10 @@
 #include <format>
 #include <cstddef>
 
+struct Location {
+  size_t row = 0, col = 0;
+};
+
 enum class TokenType {
   // Single character tokens
   Colon = ':', Eq = '=', LessThan = '<', GreaterThan = '>',
@@ -38,7 +42,7 @@ struct std::formatter<TokenType> : std::formatter<std::string> {
 struct Token {
   TokenType type;
   std::string_view lexeme;
-  size_t row, col; // from start
+  Location loc;
 };
 
 class Lexer {
@@ -57,7 +61,7 @@ class Lexer {
   template <typename... Args>
   void report_error(size_t row, size_t col, std::format_string<Args...> fmt, Args &&...args)
   {
-    std::string msg = std::format(fmt, std::forward<Args...>(args)...);
+    std::string msg = std::format(fmt, std::forward<Args>(args)...);
     auto l = m_tu.line(row);
     eprintln("{}:{}:{}: error: {}", m_tu.name, row + 1, col, msg);
     eprintln("{:5} | {}", row + 1, l);
@@ -66,7 +70,7 @@ class Lexer {
 
   template <typename... Args>
   void report_error(std::format_string<Args...> fmt, Args &&...args)
-  { report_error(m_row, m_col, fmt, std::forward<Args...>(args)...); }
+  { report_error(m_row, m_col, fmt, std::forward<Args>(args)...); }
 
 public:
   Lexer(const File &f) : m_tu(f), m_buf(f.content) {}

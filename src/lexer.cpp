@@ -76,7 +76,7 @@ Token Lexer::read_string(char indicator)
   return Token{
     .type=(indicator == '"' ? TokenType::String : TokenType::Char),
     .lexeme=m_buf.substr(old_cur, m_cur - old_cur),
-    .row=old_row, .col=old_col,
+    .loc={.row=old_row, .col=old_col},
   };
 }
 
@@ -87,7 +87,7 @@ Token Lexer::read_number()
   return Token{
     .type=TokenType::Number,
     .lexeme=m_buf.substr(old_cur, m_cur - old_cur),
-    .row=old_row, .col=old_col,
+    .loc={.row=old_row, .col=old_col},
   };
 }
 
@@ -98,7 +98,7 @@ Token Lexer::read_ident()
   return Token{
     .type=TokenType::Ident,
     .lexeme=m_buf.substr(old_cur, m_cur - old_cur),
-    .row=old_row, .col=old_col,
+    .loc={.row=old_row, .col=old_col},
   };
 }
 
@@ -151,17 +151,17 @@ Token Lexer::next()
   std::string_view rest = m_buf.substr(m_cur);
   for (auto &op : ops) {
     if (rest.starts_with(op.lexeme)) {
-      Token t = {.type=op.type, .row=m_row, .col=m_col};
+      Token t = {.type=op.type, .loc={.row=m_row, .col=m_col}};
       for (size_t i = 0; i < op.lexeme.size(); i++) advance();
       return t;
     }
   }
 
-  if (peek() == '\0') return Token{.type=TokenType::End, .row=m_row, .col=m_col};
+  if (peek() == '\0') return Token{.type=TokenType::End, .loc={.row=m_row, .col=m_col}};
 
   // invalid char / unexpected symbol
   Token t = {.type=TokenType::None, .lexeme=m_buf.substr(m_cur, 1),
-             .row=m_row, .col=m_col};
+             .loc={.row=m_row, .col=m_col}};
   advance();
   report_error("unexpected characeter '{}'", t.lexeme);
   return t;

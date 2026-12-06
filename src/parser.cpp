@@ -14,17 +14,18 @@ bool is_lvalue(Node *node)
 
 Node *Parser::parse_program()
 {
-  std::vector<FunDef> functions;
-  std::vector<VarDef> globals;
+  std::vector<Node *> functions;
+  std::vector<Node *> globals;
 
   while (!expect(TokenType::End)) {
     if (m_tok.type == TokenType::Ident) {
+      Location loc = m_tok.loc;
       std::string_view name = m_tok.lexeme;
       consume();
 
       // Function definition
       if (expect(TokenType::OParen)) {
-        functions.push_back(std::get<FunDef>(*parse_func(name)));
+        functions.push_back(parse_func(name, loc));
       } else {
         // Global constant definition
         VarDef def{.name=name};
@@ -47,7 +48,7 @@ Node *Parser::parse_program()
         }
 
         if (!expect(TokenType::Semicolon)) report_error("expected ';'");
-        globals.push_back(std::move(def));
+        globals.push_back(node(std::move(def), loc));
       }
     } else {
       report_error("expected an identifier");
@@ -55,13 +56,15 @@ Node *Parser::parse_program()
     }
   }
 
-  return node(Program{.functions=std::move(functions), .globals=std::move(globals)});
+  return node(Program{.functions=std::move(functions), .globals=std::move(globals)}, {});
 }
 
 Node *Parser::parse_stmt()
 {
+  Location saved_loc = m_tok.loc;
+
   // null statement: ;
-  if (expect(TokenType::Semicolon)) return node(Null{});
+  if (expect(TokenType::Semicolon)) return node(Null{}, saved_loc);
 
   // { {statement}0 }
   if (expect(TokenType::OCurly)) {
@@ -70,7 +73,7 @@ Node *Parser::parse_stmt()
       stmts.push_back(parse_stmt());
     }
     if (!expect(TokenType::CCurly)) report_error("expected '}}'");
-    return node(Block{.stmts=std::move(stmts)});
+    return node(Block{.stmts=std::move(stmts)}, saved_loc);
   }
 
   if (m_tok.type == TokenType::Ident) {
@@ -117,22 +120,25 @@ Node *Parser::parse_stmt()
 // name : statement (labels)
 Node *Parser::parse_label()
 {
+  Location saved_loc = m_tok.loc;
   std::string_view name = m_tok.lexeme;
   consume(); // name
   consume(); // :
   Node *body = parse_stmt();
-  return node(Label{name, body});
+  return node(Label{name, body}, saved_loc);
 }
 
 // auto name {constant}01 {, name {constant}01}0 ;  statement
 Node *Parser::parse_autodecl()
 {
+  Location saved_loc = m_tok.loc;
   consume(); // auto
 
-  std::vector<AutoVar> vars;
+  std::vector<Node *> vars;
 
   while (m_tok.type == TokenType::Ident) {
     AutoVar var{.name=m_tok.lexeme};
+    Location var_loc = m_tok.loc;
     consume(); // name
 
     if (m_tok.type == TokenType::Number) {
@@ -144,38 +150,41 @@ Node *Parser::parse_autodecl()
       consume();
     }
 
-    vars.push_back(std::move(var));
+    vars.push_back(node(AutoVar{std::move(var)}, var_loc));
 
     if (expect(TokenType::Comma)) continue;
     break;
   }
 
   if (!expect(TokenType::Semicolon)) report_error("expected ';'");
-  return node(AutoDecl{std::move(vars)});
+  return node(AutoDecl{std::move(vars)}, saved_loc);
 }
 
 // switch rvalue statement
 Node *Parser::parse_switch()
 {
+  Location saved_loc = m_tok.loc;
   consume(); // switch
   Node *cond = parse_rvalue();
   Node *body = parse_stmt();
-  return node(SwitchStmt{cond, body});
+  return node(SwitchStmt{cond, body}, saved_loc);
 }
 
 // case constant : statement
 Node *Parser::parse_case()
 {
+  Location saved_loc = m_tok.loc;
   consume(); // case
   Node *value = parse_const();
   if (!expect(TokenType::Colon)) report_error("expected ':' in case statement");
   Node *body = parse_stmt();
-  return node(CaseLabel{value, body});
+  return node(CaseLabel{value, body}, saved_loc);
 }
 
 // if ( rvalue ) statement {else statement}01
 Node *Parser::parse_ifstmt()
 {
+  Location saved_loc = m_tok.loc;
   consume(); // if
   if (!expect(TokenType::OParen)) report_error("expected '('");
   Node *cond = parse_rvalue();
@@ -186,27 +195,29 @@ Node *Parser::parse_ifstmt()
     consume(); // else
     else_body = parse_stmt();
   }
-  return node(IfStmt{cond, then_body, else_body});
+  return node(IfStmt{cond, then_body, else_body}, saved_loc);
 }
 
 // extrn name {, name}0 ; statement
 Node *Parser::parse_extrn()
 {
+  Location saved_loc = m_tok.loc;
   consume(); // extrn
-  std::vector<Name> names;
+  std::vector<Node *> names;
   while (m_tok.type == TokenType::Ident) {
-    names.push_back({m_tok.lexeme});
+    names.push_back(node(Name{m_tok.lexeme}, m_tok.loc));
     consume();
     if (expect(TokenType::Comma)) continue;
     if (!expect(TokenType::Semicolon)) report_error("expected ',' or';'");
     break;
   }
-  return node(ExtrnDecl{.names=std::move(names)});
+  return node(ExtrnDecl{.names=std::move(names)}, saved_loc);
 }
 
 // while ( rvalue ) statement
 Node *Parser::parse_while()
 {
+  Location saved_loc = m_tok.loc;
   consume(); // while
   if (!expect(TokenType::OParen)) report_error("expected '(' in while condition");
   Node *cond = parse_rvalue();
@@ -214,29 +225,31 @@ Node *Parser::parse_while()
   if (!cond) return nullptr;
 
   Node *body = parse_stmt();
-  return node(WhileStmt{cond, body});
+  return node(WhileStmt{cond, body}, saved_loc);
 }
 
 // goto rvalue ;
 Node *Parser::parse_goto()
 {
+  Location saved_loc = m_tok.loc;
   consume(); // goto
   Node *label = parse_rvalue();
   if (!label) return nullptr;
   if (!expect(TokenType::Semicolon)) report_error("expected ';' in goto statement");
-  return node(GotoStmt{label});
+  return node(GotoStmt{label}, saved_loc);
 }
 
 // return {( rvalue )}01 ;
 Node *Parser::parse_return()
 {
+  Location saved_loc = m_tok.loc;
   consume(); // return
   Node *ret_val = nullptr;
   if (!expect(TokenType::Semicolon)) {
     ret_val = parse_rvalue();
     if (!expect(TokenType::Semicolon)) report_error("expected ';' in return statement");
   }
-  return node(ReturnStmt{ret_val});
+  return node(ReturnStmt{ret_val}, saved_loc);
 }
 
 Node *Parser::parse_primary()
@@ -269,10 +282,11 @@ Node *Parser::parse_ival()
 Node *Parser::parse_atom()
 {
   defer { consume(); };
+  Location saved_loc = m_tok.loc;
   switch (m_tok.type) {
   case TokenType::Ident: {
     std::string_view name = m_tok.lexeme;
-    return node(Name{name});
+    return node(Name{name}, saved_loc);
   }
   case TokenType::Char: {
     std::string escaped = escape_chars(m_tok);
@@ -281,7 +295,7 @@ Node *Parser::parse_atom()
     if (n > 8) report_error({.len=n}, "too many characters ({}) in a literal maximum can be 8", n);
     else if (n == 0) report_error("empty character literals are not allowed");
     else value = pack_chars(escaped);
-    return node(Char{value});
+    return node(Char{value}, saved_loc);
   }
   case TokenType::Number: {
     auto sv = m_tok.lexeme;
@@ -291,10 +305,10 @@ Node *Parser::parse_atom()
     if (ec != std::errc{} || ptr != sv.data() + sv.size()) {
       report_error("invalid number");
     }
-    return node(Number{value});
+    return node(Number{value}, saved_loc);
   }
   case TokenType::String: {
-    return node(String{escape_chars(m_tok)});
+    return node(String{escape_chars(m_tok)}, saved_loc);
   }
   default: {
     report_error("expected an expression");
@@ -319,7 +333,7 @@ Node *Parser::parse_binary(int min_prec)
     consume();
     Node *rhs = parse_binary(prec + 1);
     if (!rhs) return lhs;
-    lhs = node(BinOp{op, lhs, rhs});
+    lhs = node(BinOp{op, lhs, rhs}, lhs->loc);
   }
   return lhs;
 }
@@ -330,34 +344,35 @@ Node *Parser::parse_unary()
   case TokenType::Inc: case TokenType::Dec:
   case TokenType::Minus: case TokenType::Not: {
     // TODO: constant folding if possible
-    Token op_tok = m_tok;
+    Location op_loc = m_tok.loc;
     TokenType op = m_tok.type;
     consume();
     Node *operand = parse_unary();
 
     if (op == TokenType::Inc || op == TokenType::Dec) {
       if (!is_lvalue(operand)) {
-        report_error({.tok=&op_tok, .len=2}, "lvalue required in pre-{} operator",
+        report_error({.loc=op_loc, .len=2}, "lvalue required in pre-{} operator",
                      (op == TokenType::Inc ? "increment" : "decrement"));
       }
     }
 
     if (!operand) return nullptr;
-    return node(Unary{.op=op, .operand=operand});
+    return node(Unary{.op=op, .operand=operand}, op_loc);
   }
   case TokenType::Asterisk: {
+    Location op_loc = m_tok.loc;
     consume();
     Node *operand = parse_unary();
     if (!operand) return nullptr;
-    return node(Deref{operand});
+    return node(Deref{operand}, op_loc);
   }
   case TokenType::Ampersand: {
-    Token op_tok = m_tok;
+    Location op_loc = m_tok.loc;
     consume();
     Node *operand = parse_unary();
     if (!operand) return nullptr;
-    if (!is_lvalue(operand)) report_error({.tok=&op_tok}, "can only take address of an lvalue");
-    return node(AddrOf{operand});
+    if (!is_lvalue(operand)) report_error({.loc=op_loc}, "can only take address of an lvalue");
+    return node(AddrOf{operand}, op_loc);
   }
   default: break;
   }
@@ -367,25 +382,28 @@ Node *Parser::parse_unary()
 Node *Parser::parse_ternary()
 {
   Node *cond = parse_binary(0);
+  Location saved_loc = cond->loc;
   if (!cond || !expect(TokenType::Question)) return cond;
   Node *then_expr = parse_binary(0);
   if (!expect(TokenType::Colon)) report_error("expected ':' after ternary expression");
   Node *else_expr = parse_ternary();
-  return node(Ternary{cond, then_expr, else_expr});
+  return node(Ternary{cond, then_expr, else_expr}, saved_loc);
 }
 
 Node *Parser::parse_assignment()
 {
   Node *target = parse_ternary();
-  auto op_tok = m_tok;
+  Location op_loc = m_tok.loc;
+  TokenType op = m_tok.type;
+
   if (!target || !is_assign_op(m_tok.type)) return target;
   consume();
   Node *value = parse_assignment(); // Assignments bind right to left
   if (!is_lvalue(target)) {
-    report_error({.tok=&op_tok, .len=op_text(op_tok.type).size()}, "lvalue required as left operand of assignment");
+    report_error({.loc=op_loc, .len=op_text(op).size()}, "lvalue required as left operand of assignment");
   }
   if (!value) return target;
-  return node(Assign{op_tok.type, target, value});
+  return node(Assign{op, target, value}, op_loc);
 }
 
 Node *Parser::parse_postfix()
@@ -404,33 +422,33 @@ Node *Parser::parse_postfix()
           break;
         }
       }
-      e = node(FunCall{.callee=e, .args=std::move(args)});
+      e = node(FunCall{.callee=e, .args=std::move(args)}, e->loc);
     } else if (m_tok.type == TokenType::Inc || m_tok.type == TokenType::Dec) {
       TokenType op = m_tok.type;
       if (!is_lvalue(e)) {
         report_error({.len=2}, "lvalue required in post-{} operator", (op == TokenType::Inc ? "increment" : "decrement"));
       }
       consume();
-      e = node(IncDec{.prefix=false, .op=op, .value=e});
+      e = node(IncDec{.prefix=false, .op=op, .value=e}, e->loc);
     } else if (expect(TokenType::OBracket)) {
       Node *idx = parse_rvalue();
       if (!expect(TokenType::CBracket)) report_error("expected ']' after expression");
       if (!idx) return e;
-      return node(Deref{node(BinOp{.op=TokenType::Plus, .lhs=e, .rhs=idx})});
+      return node(Deref{.operand=node(BinOp{.op=TokenType::Plus, .lhs=e, .rhs=idx}, e->loc)}, e->loc);
     } else break;
   }
   return e;
 }
 
-Node *Parser::parse_func(std::string_view name)
+Node *Parser::parse_func(std::string_view name, Location loc)
 {
-  std::vector<Var> params{};
+  std::vector<Node *> params{};
   while (!expect(TokenType::CParen)) {
     if (m_tok.type != TokenType::Ident) {
       report_error("expected an identifier in function parameters");
       break;
     }
-    params.push_back({m_tok.lexeme});
+    params.push_back(node(Name{m_tok.lexeme}, m_tok.loc));
     consume();
 
     if (expect(TokenType::Comma)) continue;
@@ -442,7 +460,7 @@ Node *Parser::parse_func(std::string_view name)
   if (m_tok.type != TokenType::Semicolon && m_tok.type == TokenType::OCurly) {
     body = parse_stmt();
   } else report_error("expected '{{'");
-  return node(FunDef{name, std::move(params), body});
+  return node(FunDef{name, std::move(params), body}, loc);
 }
 
 // Helpers

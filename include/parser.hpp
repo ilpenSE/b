@@ -24,79 +24,88 @@ extern int binop_prec(TokenType t);
 
 struct Node;
 
+// ivals
 struct Number { int64_t value; };
 struct String { std::string value; };
 struct Char   { uint64_t value; };
 struct Name   { std::string_view name; };
-struct BinOp  { TokenType op; Node *lhs; Node *rhs; };
-struct IfStmt { Node *cond, *then_body, *else_body; };
-struct Var    { std::string_view name; };
-struct Block  { std::vector<Node *> stmts; };
+
+// definition
 struct FunDef {
   std::string_view name;
-  std::vector<Var> params;
+  std::vector<Node *> params;
   Node *body;
 };
-struct ExtrnDecl { std::vector<Name> names; };
-struct GotoStmt { Node *label; };
-struct ReturnStmt { Node *ret_val; };
-struct WhileStmt { Node *cond; Node *body; };
-struct SwitchStmt { Node *cond, *body; };
-struct CaseLabel { Node *value, *body; };
-struct Label { std::string_view name; Node *body; };
 struct VarDef {
   std::string_view name;
   bool is_vector = false;
   std::optional<int64_t> size = std::nullopt; // v[] -> nullopt
   std::vector<Node *> values;
 };
-struct Program {
-  std::vector<FunDef> functions;
-  std::vector<VarDef> globals;
-};
+
+// statement
+struct Block      { std::vector<Node *> stmts; };
+struct IfStmt     { Node *cond, *then_body, *else_body; };
+struct ExtrnDecl  { std::vector<Node *> names; };
+struct GotoStmt   { Node *label; };
+struct ReturnStmt { Node *ret_val; };
+struct WhileStmt  { Node *cond; Node *body; };
+struct SwitchStmt { Node *cond, *body; };
+struct CaseLabel  { Node *value, *body; };
+struct Label      { std::string_view name; Node *body; };
+struct Null {};
 struct FunCall {
   Node *callee;
   std::vector<Node *> args;
 };
-struct Null {};
+
+// operators
 struct IncDec {
   bool prefix;
   TokenType op;
   Node *value;
 };
-struct Unary { TokenType op; Node *operand; };
+struct BinOp   { TokenType op; Node *lhs; Node *rhs; };
+struct Unary   { TokenType op; Node *operand; };
 struct Ternary { Node *cond, *then_expr, *else_expr; };
-struct Assign { TokenType op; Node *target, *value; };
-struct Deref { Node *operand; };
-struct AddrOf { Node *operand; };
+struct Assign  { TokenType op; Node *target, *value; };
+struct Deref   { Node *operand; };
+struct AddrOf  { Node *operand; };
 
 struct AutoVar {
   std::string_view name;
-  std::optional<int64_t> size;   // nullopt: single word, value: size of vector
+  std::optional<int64_t> size; // nullopt: single word, value: size of vector
 };
-struct AutoDecl { std::vector<AutoVar> vars; };
+struct AutoDecl { std::vector<Node *> vars; };
+
+struct Program {
+  std::vector<Node *> functions; // FunDef
+  std::vector<Node *> globals;   // VarDef
+};
 
 using NodeVariant = std::variant<
   Number, String, Char, Name, BinOp, FunCall,
-  ExtrnDecl, IfStmt, Block, FunDef, Var, Null, Program,
+  ExtrnDecl, IfStmt, Block, FunDef, Null, Program,
   IncDec, Unary, Ternary, Assign, Deref, AddrOf, VarDef,
   GotoStmt, ReturnStmt, WhileStmt, Label, SwitchStmt, CaseLabel,
-  AutoDecl
+  AutoDecl, AutoVar
 >;
 
 struct Node : NodeVariant {
   using variant::variant;
   using variant::operator=;
+  Location loc;
 };
 
 template <typename T>
 concept NodeType = is_alternative_of<T, NodeVariant>::value;
 
 template <NodeType T>
-Node *node(T val)
+Node *node(T val, Location loc)
 {
   auto *node = new Node;
   *node = std::move(val);
+  node->loc = loc;
   return node;
 }
 
@@ -110,25 +119,26 @@ class Parser {
   size_t m_nerr = 0;
 
   struct ReportErrorOpts {
-    const Token *tok = nullptr;
+    std::optional<Location> loc = std::nullopt;
     size_t off = 0, len = 1;
   };
 
   template <typename... Args>
   void report_error(ReportErrorOpts opts, std::format_string<Args...> fmt, Args &&...args)
   {
-    std::string msg = std::format(fmt, std::forward<Args...>(args)...);
-    const Token *tok = opts.tok ? opts.tok : &m_tok;
-    auto l = m_tu.line(tok->row);
-    eprintln("{}:{}:{}: error: {}", m_tu.name, tok->row + 1, tok->col, msg);
-    eprintln("{:5} | {}", tok->row + 1, l);
-    eprintln("      | {}{}", std::string(tok->col + opts.off, ' '), std::string(std::max<size_t>(opts.len, 1), '^'));
+    std::string msg = std::format(fmt, std::forward<Args>(args)...);
+    Location eloc = opts.loc ? *opts.loc : m_tok.loc;
+
+    auto l = m_tu.line(eloc.row);
+    eprintln("{}:{}:{}: error: {}", m_tu.name, eloc.row + 1, eloc.col, msg);
+    eprintln("{:5} | {}", eloc.row + 1, l);
+    eprintln("      | {}{}", std::string(eloc.col + opts.off, ' '), std::string(std::max<size_t>(opts.len, 1), '^'));
     m_nerr++;
   }
 
   template <typename... Args>
   void report_error(std::format_string<Args...> fmt, Args &&...args)
-  { report_error({}, fmt, std::forward<Args...>(args)...); }
+  { report_error({}, fmt, std::forward<Args>(args)...); }
 
   bool expect(TokenType type);
   void consume();
@@ -137,7 +147,7 @@ class Parser {
   std::string escape_chars(Token lit);
   uint64_t pack_chars(std::string_view sv);
 
-  Node *parse_func(std::string_view name);
+  Node *parse_func(std::string_view name, Location loc);
   Node *parse_stmt();
 
   Node *parse_atom();

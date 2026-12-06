@@ -63,24 +63,24 @@ int main(int argc, char **argv)
       continue;
     }
 
-    IR irg;
-    std::string ir = irg.generate(std::get<Program>(*program));
+    IR irg(f);
+    Module module = irg.generate(std::get<Program>(*program));
 
-    if (p.has("--emit-ir")) {
-      println("Intermediate representation of '{}':", f.name);
-      println("{}\n\n", ir);
-      continue;
-    }
+//     if (p.has("--emit-ir")) {
+//       println("Intermediate representation of '{}':", f.name);
+//       println("{}\n\n", ir);
+//       continue;
+//     }
 
     // TODO: Codegen
   }
 }
 
-static std::string join_params(const std::vector<Var> &ps) {
+static std::string join_params(const std::vector<Node *> &ps) {
   std::string out;
   for (size_t i = 0; i < ps.size(); i++) {
     if (i) out += ", ";
-    out += ps[i].name;
+    out += std::get<Name>(*ps[i]).name;
   }
   return out;
 }
@@ -132,15 +132,18 @@ void dump_ast(const Node *node, int depth)
       println("AddrOf");
       dump_ast(ao.operand, depth + 1);
     },
+    [&](const AutoVar &v) {
+      print("{}", v.name);
+      if (v.size) {
+        print("[{}]", *v.size);
+      }
+      println("");
+    },
     [&](const AutoDecl &ad) {
       println("AutoDecl");
-      for (auto &v : ad.vars) {
+      for (Node *nv : ad.vars) {
         indent(depth + 1);
-        print("{}", v.name);
-        if (v.size.has_value()) {
-          print("[{}]", *v.size);
-        }
-        println("");
+        dump_ast(nv);
       }
     },
     print_var_def, // VarDef
@@ -174,11 +177,12 @@ void dump_ast(const Node *node, int depth)
     },
     [&](const Program &p) {
       println("Program");
-      for (const VarDef &vd : p.globals) {
-        print_var_def(vd);
+      for (Node *var : p.globals) {
+        print_var_def(std::get<VarDef>(*var));
       }
 
-      for (const FunDef &f : p.functions) {
+      for (Node *func : p.functions) {
+        auto f = std::get<FunDef>(*func);
         indent(depth + 1);
         println("FunDef {}({})", f.name, join_params(f.params));
         dump_ast(f.body, depth + 2);
@@ -190,7 +194,7 @@ void dump_ast(const Node *node, int depth)
     },
     [&](const ExtrnDecl &x) {
       print("Extrn");
-      for (const Name &n : x.names) print(" {}", n.name);
+      for (Node *n : x.names) print(" {}", std::get<Name>(*n).name);
       println("");
     },
     [&](const FunCall &c) {
@@ -212,7 +216,6 @@ void dump_ast(const Node *node, int depth)
       if (i.else_body) dump_ast(i.else_body, depth + 1);
     },
     [&](const Name &n)   { println("Name {}", n.name); },
-    [&](const Var &v)    { println("Var {}", v.name); },
     [&](const Number &n) { println("Number {}", n.value); },
     [&](const Char &c)   { println("Char 0x{:x}", c.value); },
     [&](const String &s) { println("String \"{}\"", s.value); },
