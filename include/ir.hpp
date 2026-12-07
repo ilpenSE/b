@@ -108,15 +108,33 @@ enum class Op {
 constexpr Op binop_of(TokenType tt)
 {
   switch (tt) {
-  case TokenType::PlusAssign: return Op::Add;
-  case TokenType::MinusAssign: return Op::Sub;
-  case TokenType::MulAssign: return Op::Mult;
-  case TokenType::DivAssign: return Op::Div;
-  case TokenType::ModAssign: return Op::Mod;
-  case TokenType::AndAssign: return Op::And;
-  case TokenType::OrAssign: return Op::Or;
-  case TokenType::ShlAssign: return Op::Shl;
-  case TokenType::ShrAssign: return Op::Shr;
+  case TokenType::PlusAssign:
+  case TokenType::Plus:
+    return Op::Add;
+  case TokenType::MinusAssign:
+  case TokenType::Minus:
+    return Op::Sub;
+  case TokenType::MulAssign:
+  case TokenType::Asterisk:
+    return Op::Mult;
+  case TokenType::DivAssign:
+  case TokenType::Slash:
+    return Op::Div;
+  case TokenType::ModAssign:
+  case TokenType::Mod:
+    return Op::Mod;
+  case TokenType::AndAssign:
+  case TokenType::Ampersand:
+    return Op::And;
+  case TokenType::OrAssign:
+  case TokenType::Pipe:
+    return Op::Or;
+  case TokenType::ShlAssign:
+  case TokenType::Shl:
+    return Op::Shl;
+  case TokenType::ShrAssign:
+  case TokenType::Shr:
+    return Op::Shr;
   default: return Op::None;
   }
 }
@@ -191,11 +209,15 @@ class IR {
   Operand expr_operand(Function &fn, Node *n);
   Operand lvalue_operand(Function &fn, Node *n);
 
+
+  Operand new_reg(Function &fn);
+
   void emit(Function &fn, const Instr &instr);
   Operand emit_binop (Function &func, TokenType op, const Operand &lhs, const Operand &rhs);
   Operand emit_unary (Function &func, Op op, const Operand &s);
   Operand emit_load  (Function &func, const Operand &s);
   Operand emit_addrof(Function &func, const Operand &s);
+  Operand emit_func(Function &fn, const Operand &callee, std::vector<Operand> &&args);
 
   struct ReportErrorOpts {
     size_t off = 0, len = 1;

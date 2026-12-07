@@ -139,7 +139,13 @@ Operand IR::expr_operand(Function &fn, Node *n)
       }
       Operand callee = {.type=OperandType::Label, .name=std::get<Name>(*fc.callee).name};
 
-      emit(fn, {.op=Op::Call, .dst=callee, .args=std::move(args)});
+      r = emit_func(fn, callee, std::move(args));
+    },
+    [&](const BinOp &bo){
+      auto lhs = expr_operand(fn, bo.lhs);
+      auto rhs = expr_operand(fn, bo.rhs);
+
+      r = emit_binop(fn, bo.op, lhs, rhs);
     },
     [&](const Assign &as){
       auto lhs = lvalue_operand(fn, as.target);
@@ -196,31 +202,6 @@ Operand IR::expr_operand(Function &fn, Node *n)
   return r;
 }
 
-Operand IR::emit_binop(Function &fn, TokenType op, const Operand &lhs, const Operand &rhs)
-{
-  Operand dst = {.type=OperandType::Reg, .imm=fn.next_reg++};
-  emit(fn, {.op=binop_of(op), .a=lhs, .b=rhs});
-  return dst;
-}
-
-void IR::emit(Function &fn, const Instr &instr)
-{
-  fn.current_block->instrs.push_back(instr);
-}
-
-Operand IR::emit_unary(Function &fn, Op op, const Operand &s)
-{
-  Operand dst = {.type=OperandType::Reg, .imm=fn.next_reg++};
-  emit(fn, {.op=op, .dst=dst, .a=s});
-  return dst;
-}
-
-Operand IR::emit_load(Function &fn, const Operand &s)
-{ return emit_unary(fn, Op::Load, s); }
-
-Operand IR::emit_addrof(Function &fn, const Operand &s)
-{ return emit_unary(fn, Op::AddrOf, s); }
-
 Operand IR::const_operand(Scope *scope, Node *n)
 {
   if (auto *num = std::get_if<Number>(n)) return make_imm(num->value);
@@ -240,6 +221,42 @@ Operand IR::const_operand(Scope *scope, Node *n)
   }
   report_error(n->loc, "must be constant");
   return make_imm(0);
+}
+
+void IR::emit(Function &fn, const Instr &instr)
+{
+  fn.current_block->instrs.push_back(instr);
+}
+
+Operand IR::emit_binop(Function &fn, TokenType op, const Operand &lhs, const Operand &rhs)
+{
+  Operand dst = new_reg(fn);
+  emit(fn, {.op=binop_of(op), .a=lhs, .b=rhs});
+  return dst;
+}
+
+Operand IR::emit_unary(Function &fn, Op op, const Operand &s)
+{
+  Operand dst = new_reg(fn);
+  emit(fn, {.op=op, .dst=dst, .a=s});
+  return dst;
+}
+
+Operand IR::emit_load(Function &fn, const Operand &s)
+{ return emit_unary(fn, Op::Load, s); }
+
+Operand IR::emit_addrof(Function &fn, const Operand &s)
+{ return emit_unary(fn, Op::AddrOf, s); }
+
+Operand IR::emit_func(Function &fn, const Operand &callee, std::vector<Operand> &&args)
+{
+  Operand retval = new_reg(fn);
+  emit(fn, {.op=Op::Call, .dst=callee, .args=std::move(args)});
+  return retval;
+}
+
+Operand IR::new_reg(Function &fn) {
+  return {.type=OperandType::Reg, .idx=fn.next_reg++};
 }
 
 Operand IR::make_str(const std::string &str)
