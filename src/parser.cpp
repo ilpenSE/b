@@ -337,15 +337,16 @@ Node *Parser::parse_unary()
     TokenType op = m_tok.type;
     consume();
     Node *operand = parse_unary();
+    if (!operand) return nullptr;
 
     if (op == TokenType::Inc || op == TokenType::Dec) {
       if (!is_lvalue(operand)) {
         report_error({.loc=op_loc, .len=2}, "lvalue required in pre-{} operator",
                      (op == TokenType::Inc ? "increment" : "decrement"));
       }
+      return node(IncDec{.prefix=true, .op=op, .value=operand}, op_loc);
     }
 
-    if (!operand) return nullptr;
     return node(Unary{.op=op, .operand=operand}, op_loc);
   }
   case TokenType::Asterisk: {

@@ -103,7 +103,17 @@ struct GlobalData {
 enum class Op {
   None = 0, Load, Store, Call, Ret, AddrOf,
   Add, Sub, Mult, Div, Mod, And, Or, Shl, Shr,
+  Not, Neg,
 };
+
+constexpr Op unary_op_of(TokenType tt)
+{
+  switch (tt) {
+  case TokenType::Minus: return Op::Neg;
+  case TokenType::Not: return Op::Not;
+  default: return Op::None;
+  }
+}
 
 constexpr Op binop_of(TokenType tt)
 {
@@ -157,6 +167,8 @@ constexpr std::string_view to_string(Op op)
   case Op::Or: return "Or";
   case Op::Shl: return "Shl";
   case Op::Shr: return "Shr";
+  case Op::Not: return "Not";
+  case Op::Neg: return "Neg";
   default: return "<unknown>";
   }
 }

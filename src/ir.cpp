@@ -141,6 +141,10 @@ Operand IR::expr_operand(Function &fn, Node *n)
 
       r = emit_func(fn, callee, std::move(args));
     },
+    [&](const Unary &u){
+      auto operand = expr_operand(fn, u.operand);
+      r = emit_unary(fn, unary_op_of(u.op), operand);
+    },
     [&](const BinOp &bo){
       auto lhs = expr_operand(fn, bo.lhs);
       auto rhs = expr_operand(fn, bo.rhs);
