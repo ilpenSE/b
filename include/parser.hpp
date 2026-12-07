@@ -144,7 +144,29 @@ constexpr std::string_view to_string(Node *n)
   return result;
 }
 
-extern bool is_lvalue(Node *node);
+template <typename... Ts>
+constexpr bool is_one_of(const Node &n)
+{
+  return (std::holds_alternative<Ts>(n) || ...);
+}
+
+constexpr bool is_lvalue(const Node *node)
+{
+  return node && is_one_of<Name, Deref>(*node);
+}
+
+constexpr bool is_expr(const Node *n)
+{
+  return std::visit([](const auto &v){
+    using T = std::decay_t<decltype(v)>;
+    return std::is_same_v<T, Number> || std::is_same_v<T, String> ||
+           std::is_same_v<T, Char>   || std::is_same_v<T, Name>   ||
+           std::is_same_v<T, BinOp>  || std::is_same_v<T, Unary>  ||
+           std::is_same_v<T, Ternary>|| std::is_same_v<T, Assign> ||
+           std::is_same_v<T, IncDec> || std::is_same_v<T, Deref>  ||
+           std::is_same_v<T, AddrOf> || std::is_same_v<T, FunCall>;
+  }, *n);
+}
 
 class Parser {
   Lexer &m_l;

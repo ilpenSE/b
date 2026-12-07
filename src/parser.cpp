@@ -1,17 +1,6 @@
 #include "parser.hpp"
 #include <unordered_map>
 
-template <typename... Ts>
-static bool is_one_of(const Node &n)
-{
-  return (std::holds_alternative<Ts>(n) || ...);
-}
-
-bool is_lvalue(Node *node)
-{
-  return node && is_one_of<Name, Deref>(*node);
-}
-
 Node *Parser::parse_program()
 {
   std::vector<Node *> functions;

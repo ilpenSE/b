@@ -28,6 +28,11 @@ void IR::define_function(Node *func)
   fctx.current_block = &fctx.blocks[0];
 
   for (Node *stmt : block.stmts) {
+    if (is_expr(stmt)) {
+      expr_operand(fctx, stmt);
+      continue;
+    }
+
     std::visit(overloaded{
       [&](const ExtrnDecl &ed){
         fctx.scope->add_extrn(ed);
@@ -37,22 +42,8 @@ void IR::define_function(Node *func)
           report_error(loc, "redefition of automatic variable '{}'", name);
         });
       },
-      [&](const FunCall &fc){
-        std::vector<Operand> args;
-        for (Node *n : fc.args) {
-          args.push_back(expr_operand(fctx, n));
-        }
-
-        if (!std::holds_alternative<Name>(*fc.callee)) {
-          report_error(fc.callee->loc, "only functions call be called");
-          return;
-        }
-        Operand callee = {.type=OperandType::Label, .name=std::get<Name>(*fc.callee).name};
-
-        Instr instr = {.op=Op::Call, .dst=callee, .args=std::move(args)};
-        fctx.current_block->instrs.push_back(instr);
-      },
-      [stmt](auto){
+      [&](const Null &){},
+      [&](auto){
         eprintln("add statement '{}' in function scope", to_string(stmt));
         todo();
       },
@@ -136,6 +127,38 @@ Operand IR::expr_operand(Function &fn, Node *n)
 {
   Operand r;
   std::visit(overloaded{
+    [&](const FunCall &fc){
+      std::vector<Operand> args;
+      for (Node *n : fc.args) {
+        args.push_back(expr_operand(fn, n));
+      }
+
+      if (!std::holds_alternative<Name>(*fc.callee)) {
+        report_error(fc.callee->loc, "only functions call be called");
+        return;
+      }
+      Operand callee = {.type=OperandType::Label, .name=std::get<Name>(*fc.callee).name};
+
+      emit(fn, {.op=Op::Call, .dst=callee, .args=std::move(args)});
+    },
+    [&](const Assign &as){
+      auto lhs = lvalue_operand(fn, as.target);
+
+      Operand val;
+      if (as.op == TokenType::Eq) {
+        val = expr_operand(fn, as.value);
+      } else {
+        auto old = emit_load(fn, lhs);
+        Operand rhs = expr_operand(fn, as.value);
+        val = emit_binop(fn, as.op, old, rhs);
+      }
+
+      emit(fn, {.op=Op::Store, .a=lhs, .b=val});
+      r = val;
+    },
+    [&](Deref d){
+      r = emit_load(fn, expr_operand(fn, d.operand));
+    },
     [&](AddrOf ao){
       Operand loc = lvalue_operand(fn, ao.operand);
       if (loc.type == OperandType::Slot || loc.type == OperandType::Global) {
@@ -173,10 +196,22 @@ Operand IR::expr_operand(Function &fn, Node *n)
   return r;
 }
 
+Operand IR::emit_binop(Function &fn, TokenType op, const Operand &lhs, const Operand &rhs)
+{
+  Operand dst = {.type=OperandType::Reg, .imm=fn.next_reg++};
+  emit(fn, {.op=binop_of(op), .a=lhs, .b=rhs});
+  return dst;
+}
+
+void IR::emit(Function &fn, const Instr &instr)
+{
+  fn.current_block->instrs.push_back(instr);
+}
+
 Operand IR::emit_unary(Function &fn, Op op, const Operand &s)
 {
   Operand dst = {.type=OperandType::Reg, .imm=fn.next_reg++};
-  fn.current_block->instrs.push_back({.op=op, .dst=dst, .a=s});
+  emit(fn, {.op=op, .dst=dst, .a=s});
   return dst;
 }
 
@@ -203,7 +238,7 @@ Operand IR::const_operand(Scope *scope, Node *n)
       return make_imm(0);
     }
   }
-  report_error(n->loc, "global initializer must be constant");
+  report_error(n->loc, "must be constant");
   return make_imm(0);
 }
 

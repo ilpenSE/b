@@ -101,17 +101,44 @@ struct GlobalData {
 };
 
 enum class Op {
-  Load, Store, Call, Ret, AddrOf
+  None = 0, Load, Store, Call, Ret, AddrOf,
+  Add, Sub, Mult, Div, Mod, And, Or, Shl, Shr,
 };
+
+constexpr Op binop_of(TokenType tt)
+{
+  switch (tt) {
+  case TokenType::PlusAssign: return Op::Add;
+  case TokenType::MinusAssign: return Op::Sub;
+  case TokenType::MulAssign: return Op::Mult;
+  case TokenType::DivAssign: return Op::Div;
+  case TokenType::ModAssign: return Op::Mod;
+  case TokenType::AndAssign: return Op::And;
+  case TokenType::OrAssign: return Op::Or;
+  case TokenType::ShlAssign: return Op::Shl;
+  case TokenType::ShrAssign: return Op::Shr;
+  default: return Op::None;
+  }
+}
 
 constexpr std::string_view to_string(Op op)
 {
   switch (op) {
+  case Op::None: return "None";
   case Op::Load: return "Load";
   case Op::Store: return "Store";
   case Op::Call: return "Call";
   case Op::Ret: return "Ret";
   case Op::AddrOf: return "AddrOf";
+  case Op::Add: return "Add";
+  case Op::Sub: return "Sub";
+  case Op::Mult: return "Mult";
+  case Op::Div: return "Div";
+  case Op::Mod: return "Mod";
+  case Op::And: return "And";
+  case Op::Or: return "Or";
+  case Op::Shl: return "Shl";
+  case Op::Shr: return "Shr";
   default: return "<unknown>";
   }
 }
@@ -164,6 +191,8 @@ class IR {
   Operand expr_operand(Function &fn, Node *n);
   Operand lvalue_operand(Function &fn, Node *n);
 
+  void emit(Function &fn, const Instr &instr);
+  Operand emit_binop (Function &func, TokenType op, const Operand &lhs, const Operand &rhs);
   Operand emit_unary (Function &func, Op op, const Operand &s);
   Operand emit_load  (Function &func, const Operand &s);
   Operand emit_addrof(Function &func, const Operand &s);
