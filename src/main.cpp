@@ -15,6 +15,19 @@ constexpr flag::Table tbl{
   flag::Spec{"--emit-ir", "Emit intermediate representation of compiled source code"},
 };
 
+std::string to_string(Module &mod, Operand &operand)
+{
+  switch (operand.type) {
+  case OperandType::Reg:    return std::format("Reg({})", operand.imm);
+  case OperandType::Imm:    return std::format("Imm({})", operand.imm);
+  case OperandType::Global: return std::format("Global({})", operand.name);
+  case OperandType::Label:  return std::format("Label({})", operand.name);
+  case OperandType::Str:    return std::format("Str({})", mod.strings[operand.idx]);
+  case OperandType::Slot:   return std::format("Slot({})", operand.idx);
+  default: return "<unknown>";
+  }
+}
+
 int main(int argc, char **argv)
 {
   const char *program_name = *argv;
@@ -65,6 +78,34 @@ int main(int argc, char **argv)
 
     IR irg(f);
     Module module = irg.generate(std::get<Program>(*program));
+
+    for (auto &[name, ctx] : module.functions) {
+      println("Function '{}':", name);
+      auto &block = ctx.blocks[0];
+
+      std::vector<std::string> parts;
+      std::string joined;
+
+      for (auto &instr : block.instrs) {
+        if (instr.dst) parts.push_back(to_string(module, *instr.dst));
+        if (instr.a)   parts.push_back(to_string(module, *instr.a));
+        if (instr.b)   parts.push_back(to_string(module, *instr.b));
+
+        for (auto &a : instr.args) parts.push_back(to_string(module, a));
+
+        for (size_t i = 0; i < parts.size(); i++) {
+          if (i) joined += ' ';
+          joined += parts[i];
+        }
+        println("    {}({})", to_string(instr.op), joined);
+        parts.clear();
+        joined.clear();
+      }
+    }
+
+    for (auto &str : module.strings) {
+      println("String: '{}'", str);
+    }
 
 //     if (p.has("--emit-ir")) {
 //       println("Intermediate representation of '{}':", f.name);

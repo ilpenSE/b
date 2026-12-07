@@ -23,7 +23,7 @@ struct Scope {
   Symbols symbols;
 
   template <typename F> requires std::invocable<F, Location, std::string_view>
-  void add_extrn(ExtrnDecl &ed, F on_collision) {
+  void add_extrn(const ExtrnDecl &ed, F on_collision) {
     for (Node *n : ed.names) {
       auto name = std::get<Name>(*n).name;
       if (symbols.contains(name)) {
@@ -34,8 +34,12 @@ struct Scope {
     }
   }
 
+  void add_extrn(const ExtrnDecl &ed) {
+    add_extrn(ed, [](Location, std::string_view){});
+  }
+
   template <typename F> requires std::invocable<F, Location, std::string_view>
-  void add_auto(AutoDecl &ad, F on_collision)
+  void add_auto(const AutoDecl &ad, int &nslots, F on_collision = {})
   {
     for (Node *n : ad.vars) {
       auto av = std::get<AutoVar>(*n);
@@ -44,10 +48,15 @@ struct Scope {
         continue;
       }
       if (av.size) {
-        symbols[av.name] = {.type=SymbolType::Auto, .loc=n->loc, .is_vector=true, .size=*av.size + 1};
+        symbols[av.name] = {.type=SymbolType::Auto, .loc=n->loc, .is_vector=true, .size=*av.size + 1, .slot=nslots};
+        nslots += *av.size + 1;
       } else
-        symbols[av.name] = {.type=SymbolType::Auto, .loc=n->loc};
+        symbols[av.name] = {.type=SymbolType::Auto, .loc=n->loc, .slot=nslots++};
     }
+  }
+
+  void add_auto(const ExtrnDecl &ed) {
+    add_extrn(ed, [](Location, std::string_view){});
   }
 
   Symbol *lookup(std::string_view name)
@@ -62,8 +71,21 @@ struct Scope {
 using Reg = int;
 
 enum class OperandType {
-  Reg, Imm, Global, Slot, Str
+  Reg, Imm, Global, Slot, Str, Label
 };
+
+constexpr std::string_view to_string(OperandType ot)
+{
+  switch (ot) {
+  case OperandType::Reg: return "Reg";
+  case OperandType::Imm: return "Imm";
+  case OperandType::Global: return "Global";
+  case OperandType::Str: return "Str";
+  case OperandType::Slot: return "Slot";
+  case OperandType::Label: return "Label";
+  default: return "<unknown>";
+  }
+}
 
 struct Operand {
   OperandType type;
@@ -79,25 +101,40 @@ struct GlobalData {
 };
 
 enum class Op {
-  Load, Store, Call, Ret
+  Load, Store, Call, Ret, AddrOf
 };
+
+constexpr std::string_view to_string(Op op)
+{
+  switch (op) {
+  case Op::Load: return "Load";
+  case Op::Store: return "Store";
+  case Op::Call: return "Call";
+  case Op::Ret: return "Ret";
+  case Op::AddrOf: return "AddrOf";
+  default: return "<unknown>";
+  }
+}
 
 struct Instr {
   Op op;
-  Operand dst, a, b;
+  std::optional<Operand> dst, a, b;
   std::vector<Operand> args; // for function calls
 };
 
 struct BasicBlock {
-  std::string_view label;
-  std::vector<Instr> instrs;
+  std::string_view label{};
+  std::vector<Instr> instrs{};
 };
 
 struct Function {
-  std::vector<BasicBlock> blocks;
+  std::vector<BasicBlock> blocks{};
   Scope *scope;
-  int nparams;
-  int nslots; // auto + vector space
+  int nparams = 0;
+  int nslots = 0; // auto + vector space
+  int next_reg = 0;
+
+  BasicBlock *current_block = nullptr;
 };
 
 struct Module {
@@ -123,7 +160,13 @@ class IR {
   Operand make_imm(int64_t val) {
     return Operand{.type=OperandType::Imm, .imm=val};
   }
-  Operand const_operand(Node *n);
+  Operand const_operand(Scope *scope, Node *n);
+  Operand expr_operand(Function &fn, Node *n);
+  Operand lvalue_operand(Function &fn, Node *n);
+
+  Operand emit_unary (Function &func, Op op, const Operand &s);
+  Operand emit_load  (Function &func, const Operand &s);
+  Operand emit_addrof(Function &func, const Operand &s);
 
   struct ReportErrorOpts {
     size_t off = 0, len = 1;

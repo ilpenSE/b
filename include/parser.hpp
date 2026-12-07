@@ -109,6 +109,41 @@ Node *node(T val, Location loc)
   return node;
 }
 
+constexpr std::string_view to_string(Node *n)
+{
+  std::string_view result;
+  std::visit(overloaded{
+  [&](Number    ) {result="Number";},
+  [&](String    ) {result="String";},
+  [&](Char      ) {result="Char";},
+  [&](Name      ) {result="Name";},
+  [&](BinOp     ) {result="BinOp";},
+  [&](FunCall   ) {result="FunCall";},
+  [&](ExtrnDecl ) {result="ExtrnDecl";},
+  [&](IfStmt    ) {result="IfStmt";},
+  [&](Block     ) {result="Block";},
+  [&](FunDef    ) {result="FunDef";},
+  [&](Null      ) {result="Null";},
+  [&](Program   ) {result="Program";},
+  [&](IncDec    ) {result="IncDec";},
+  [&](Unary     ) {result="Unary";},
+  [&](Ternary   ) {result="Ternary";},
+  [&](Assign    ) {result="Assign";},
+  [&](Deref     ) {result="Deref";},
+  [&](AddrOf    ) {result="AddrOf";},
+  [&](VarDef    ) {result="VarDef";},
+  [&](GotoStmt  ) {result="GotoStmt";},
+  [&](ReturnStmt) {result="ReturnStmt";},
+  [&](WhileStmt ) {result="WhileStmt";},
+  [&](Label     ) {result="Label";},
+  [&](SwitchStmt) {result="SwitchStmt";},
+  [&](CaseLabel ) {result="CaseLabel";},
+  [&](AutoDecl  ) {result="AutoDecl";},
+  [&](AutoVar   ) {result="AutoVar";},
+  }, *n);
+  return result;
+}
+
 extern bool is_lvalue(Node *node);
 
 class Parser {
@@ -174,4 +209,6 @@ public:
   Parser(Lexer &lexer, const File &f) : m_l(lexer), m_tu(f) { consume(); consume(); }
 
   Node *parse_program();
+
+  auto error_count() const { return m_nerr; }
 };

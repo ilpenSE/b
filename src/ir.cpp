@@ -19,21 +19,44 @@ void IR::define_function(Node *func)
   for (size_t i = 0; i < fn.params.size(); i++) {
     Node *nparam = fn.params[i];
     auto name = std::get<Name>(*nparam).name;
-    fctx.scope->symbols[name] = Symbol{.type=SymbolType::Param, .loc=nparam->loc, .slot=(int)i};
+    fctx.scope->symbols[name] = {.type=SymbolType::Param, .loc=nparam->loc, .slot=(int)i};
   }
   fctx.nparams = fn.params.size();
 
   auto block = std::get<Block>(*fn.body);
+  fctx.blocks.push_back({}); // root block
+  fctx.current_block = &fctx.blocks[0];
+
   for (Node *stmt : block.stmts) {
-    if (auto *extrndecl = std::get_if<ExtrnDecl>(stmt)) {
-      fctx.scope->add_extrn(*extrndecl, [](Location, std::string_view){});
-    } else if (auto *autodecl = std::get_if<AutoDecl>(stmt)) {
-      fctx.scope->add_auto(*autodecl, [this](Location loc, std::string_view name){
-        report_error(loc, "redefition of automatic variable '{}'", name);
-      });
-    } else {
-      todo();
-    }
+    std::visit(overloaded{
+      [&](const ExtrnDecl &ed){
+        fctx.scope->add_extrn(ed);
+      },
+      [&](const AutoDecl &ad){
+        fctx.scope->add_auto(ad, fctx.nslots, [this](Location loc, std::string_view name){
+          report_error(loc, "redefition of automatic variable '{}'", name);
+        });
+      },
+      [&](const FunCall &fc){
+        std::vector<Operand> args;
+        for (Node *n : fc.args) {
+          args.push_back(expr_operand(fctx, n));
+        }
+
+        if (!std::holds_alternative<Name>(*fc.callee)) {
+          report_error(fc.callee->loc, "only functions call be called");
+          return;
+        }
+        Operand callee = {.type=OperandType::Label, .name=std::get<Name>(*fc.callee).name};
+
+        Instr instr = {.op=Op::Call, .dst=callee, .args=std::move(args)};
+        fctx.current_block->instrs.push_back(instr);
+      },
+      [stmt](auto){
+        eprintln("add statement '{}' in function scope", to_string(stmt));
+        todo();
+      },
+    }, *stmt);
   }
 
   m_module.functions[fn.name] = fctx;
@@ -52,7 +75,7 @@ void IR::declare_global(Node *var)
   data.is_vector = vd.is_vector;
 
   for (Node *n : vd.values)
-    data.inits.push_back(const_operand(n));
+    data.inits.push_back(const_operand(&m_global, n));
 
   if (!vd.is_vector) { // x
     data.words = std::max<int>(1, vd.values.size());
@@ -68,14 +91,112 @@ void IR::declare_global(Node *var)
   m_module.globals[vd.name] = data;
 }
 
-Operand IR::const_operand(Node *n)
+Operand IR::lvalue_operand(Function &fn, Node *n)
+{
+  Operand ret = make_imm(0);
+  std::visit(overloaded{
+    [&](Name id){
+      Symbol *s = fn.scope->lookup(id.name);
+      if (!s) {
+        report_error(n->loc, "undeclared identifier: '{}'", id.name);
+        return;
+      }
+
+      switch (s->type) {
+      case SymbolType::Auto:
+      case SymbolType::Param:
+        ret = {.type=OperandType::Slot, .idx=s->slot};
+        break;
+      case SymbolType::Global:
+        ret = {.type=OperandType::Global, .name=id.name};
+        break;
+      case SymbolType::Extrn: {
+        Symbol *g = m_global.lookup(id.name);
+        if (g && g->type == SymbolType::Global) {
+          ret = {.type=OperandType::Global, .name=id.name};
+        } else ret = {.type=OperandType::Label, .name=id.name};
+      } break;
+      case SymbolType::Function: {
+        report_error(n->loc, "cannot take lvalue of function: '{}'", id.name);
+      } break;
+      }
+    },
+    [&](Deref d){
+      ret = expr_operand(fn, d.operand);
+    },
+    [&](auto){
+      report_error(n->loc, "lvalue required");
+    },
+  }, *n);
+
+  return ret;
+}
+
+Operand IR::expr_operand(Function &fn, Node *n)
+{
+  Operand r;
+  std::visit(overloaded{
+    [&](AddrOf ao){
+      Operand loc = lvalue_operand(fn, ao.operand);
+      if (loc.type == OperandType::Slot || loc.type == OperandType::Global) {
+        r = emit_addrof(fn, loc);
+      } else r = loc;
+    },
+    [&](Name ident){
+      auto name = ident.name;
+
+      Symbol *s = fn.scope->lookup(name);
+      if (!s) {
+        report_error(n->loc, "undeclared identifier: '{}'", name);
+        return;
+      }
+
+      switch(s->type) {
+      case SymbolType::Extrn:
+      case SymbolType::Function: r = {.type=OperandType::Label, .name=name}; break;
+      case SymbolType::Auto:
+      case SymbolType::Param: {
+        Operand slot = {.type=OperandType::Slot, .idx=s->slot};
+        if (s->is_vector) r = emit_addrof(fn, slot);
+        else r = emit_load(fn, slot);
+      } break;
+      case SymbolType::Global: {
+        Operand g = {.type=OperandType::Global, .name=name};
+        r = s->is_vector ? g : emit_load(fn, g);
+      } break;
+      }
+    },
+    [&](auto){
+      r = const_operand(fn.scope, n);
+    },
+  }, *n);
+  return r;
+}
+
+Operand IR::emit_unary(Function &fn, Op op, const Operand &s)
+{
+  Operand dst = {.type=OperandType::Reg, .imm=fn.next_reg++};
+  fn.current_block->instrs.push_back({.op=op, .dst=dst, .a=s});
+  return dst;
+}
+
+Operand IR::emit_load(Function &fn, const Operand &s)
+{ return emit_unary(fn, Op::Load, s); }
+
+Operand IR::emit_addrof(Function &fn, const Operand &s)
+{ return emit_unary(fn, Op::AddrOf, s); }
+
+Operand IR::const_operand(Scope *scope, Node *n)
 {
   if (auto *num = std::get_if<Number>(n)) return make_imm(num->value);
   if (auto *ch = std::get_if<Char>(n)) return make_imm(ch->value);
   if (auto *str = std::get_if<String>(n)) return make_str(str->value);
   if (auto *ident = std::get_if<Name>(n)) {
-    Symbol *s = m_global.lookup(ident->name);
+    Symbol *s = scope->lookup(ident->name);
     if (s) {
+      if (s->type != SymbolType::Global) {
+        report_error(n->loc, "expression is not constant");
+      }
       return {.type=OperandType::Global, .name=ident->name};
     } else {
       report_error(n->loc, "undeclared identifier: '{}'", ident->name);
