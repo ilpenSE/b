@@ -81,6 +81,23 @@ void IR::generate_stmt(Function &fn, const Node *stmt)
 
 void IR::generate_whilestmt(Function &fn, const WhileStmt &ws)
 {
+  size_t cond_b = fn.new_block("while.cond");
+  size_t body_b = fn.new_block("while.body");
+  size_t end_b = fn.new_block("while.end");
+
+  emit_jmp_if_open(fn, cond_b);
+  fn.set_block(cond_b);
+
+  auto condition = expr_operand(fn, ws.cond);
+
+  emit(fn, {.op=Op::Br, .a=condition, .b=make_block(body_b),
+            .args={make_block(end_b)}});
+
+  fn.set_block(body_b);
+  generate_stmt(fn, ws.body);
+  emit_jmp_if_open(fn, cond_b);
+
+  fn.set_block(end_b);
 }
 
 void IR::generate_ifstmt(Function &fn, const IfStmt &s)
