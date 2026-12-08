@@ -6,7 +6,8 @@
 #include <string_view>
 #include <vector>
 
-void dump_ast(const Node *e, int depth = 0);
+void dump_ast(const Program &program, int depth = 0);
+void dumper(const Node *n, int depth);
 
 constexpr flag::Table tbl{
   flag::Spec{"--help", "Print this help message", "-h"},
@@ -65,7 +66,7 @@ int main(int argc, char **argv)
     Lexer lexer(f);
     Parser parser(lexer, f);
 
-    Node *program = parser.parse_program();
+    Program program = parser.parse_program();
     auto output_file = p.get("--output", "a.out");
     println("output file: {}", output_file);
 
@@ -77,7 +78,7 @@ int main(int argc, char **argv)
     }
 
     IR irg(f);
-    Module module = irg.generate(std::get<Program>(*program));
+    Module module = irg.generate(program);
 
     for (auto &[name, ctx] : module.functions) {
       println("Function '{}':", name);
@@ -128,20 +129,30 @@ static std::string join_params(const std::vector<Node *> &ps) {
 
 static void indent(int depth) { for (int i = 0; i < depth; i++) print("  "); }
 
-void dump_ast(const Node *node, int depth)
+void dump_ast(const Program &program, int depth)
 {
   indent(depth);
-  if (!node) { println("<null>"); return; }
 
-  auto print_var_def = [&](const VarDef &vd){
+  println("Program");
+  for (const VarDef &var : program.globals) {
+    print("Global ");
+    if (var.is_vector) {
+      if (var.size) println("{}[{}]", var.name, *var.size);
+      else println("{}[]", var.name);
+    } else println("{}", var.name);
+    for (Node *v : var.values) dumper(v, depth + 2);
+  }
+
+  for (const FunDef &f : program.functions) {
     indent(depth + 1);
-    print("VarDef ");
-    if (vd.is_vector) {
-      if (vd.size) println("{}[{}]", vd.name, *vd.size);
-      else println("{}[]", vd.name);
-    } else println("{}", vd.name);
-    for (Node *v : vd.values) dump_ast(v, depth + 2);
-  };
+    println("FunDef {}({})", f.name, join_params(f.params));
+    dumper(f.body, depth + 2);
+  }
+}
+
+void dumper(const Node *n, int depth)
+{
+  if (!n) { println("<null>"); return; }
 
   std::visit(overloaded{
     [&](const Null&) {
@@ -149,112 +160,104 @@ void dump_ast(const Node *node, int depth)
     },
     [&](const Unary &unary) {
       println("Unary {} ({})", op_text(unary.op), unary.op);
-      dump_ast(unary.operand, depth + 1);
+      dumper(unary.operand, depth + 1);
     },
     [&](const Deref &d) {
       println("Deref");
-      dump_ast(d.operand, depth + 1);
+      dumper(d.operand, depth + 1);
     },
     [&](const Label &l) {
       println("Label {}", l.name);
-      dump_ast(l.body, depth + 1);
+      dumper(l.body, depth + 1);
     },
     [&](const CaseLabel &l) {
       println("CaseLabel");
-      dump_ast(l.value, depth + 1);
-      dump_ast(l.body, depth + 1);
+      dumper(l.value, depth + 1);
+      dumper(l.body, depth + 1);
     },
     [&](const SwitchStmt &l) {
       println("SwitchStmt");
-      dump_ast(l.cond, depth + 1);
-      dump_ast(l.body, depth + 1);
+      dumper(l.cond, depth + 1);
+      dumper(l.body, depth + 1);
     },
     [&](const AddrOf &ao) {
       println("AddrOf");
-      dump_ast(ao.operand, depth + 1);
-    },
-    [&](const AutoVar &v) {
-      print("{}", v.name);
-      if (v.size) {
-        print("[{}]", *v.size);
-      }
-      println("");
+      dumper(ao.operand, depth + 1);
     },
     [&](const AutoDecl &ad) {
       println("AutoDecl");
-      for (Node *nv : ad.vars) {
+      for (const AutoVar &av : ad.vars) {
         indent(depth + 1);
-        dump_ast(nv);
+        print("{}", av.name);
+        if (av.size) {
+          print("[{}]", *av.size);
+        }
+        println("");
       }
     },
-    print_var_def, // VarDef
+    [&](const VarDef &vd){
+      indent(depth + 1);
+      print("VarDef ");
+      if (vd.is_vector) {
+        if (vd.size) println("{}[{}]", vd.name, *vd.size);
+        else println("{}[]", vd.name);
+      } else println("{}", vd.name);
+      for (Node *v : vd.values) dumper(v, depth + 2);
+    },
     [&](const Ternary &t) {
       println("Ternary");
-      dump_ast(t.cond, depth + 1);
-      dump_ast(t.then_expr, depth + 1);
-      if (t.else_expr) dump_ast(t.else_expr, depth + 1);
+      dumper(t.cond, depth + 1);
+      dumper(t.then_expr, depth + 1);
+      if (t.else_expr) dumper(t.else_expr, depth + 1);
     },
     [&](const GotoStmt &g) {
       println("Goto");
-      dump_ast(g.label, depth + 1);
+      dumper(g.label, depth + 1);
     },
     [&](const ReturnStmt &r) {
       println("Return");
-      dump_ast(r.ret_val, depth + 1);
+      dumper(r.ret_val, depth + 1);
     },
     [&](const WhileStmt &w) {
       println("While");
-      dump_ast(w.cond, depth + 1);
-      dump_ast(w.body, depth + 1);
+      dumper(w.cond, depth + 1);
+      dumper(w.body, depth + 1);
     },
     [&](const Assign &a) {
       println("{}", a.op == TokenType::Eq ? "Assignment" : to_cstr(a.op));
-      dump_ast(a.target, depth + 1);
-      dump_ast(a.value, depth + 1);
+      dumper(a.target, depth + 1);
+      dumper(a.value, depth + 1);
     },
     [&](const IncDec &id) {
       println("{}{}", (id.prefix ? "Pre" : "Post"), id.op);
-      dump_ast(id.value, depth + 1);
-    },
-    [&](const Program &p) {
-      println("Program");
-      for (Node *var : p.globals) {
-        print_var_def(std::get<VarDef>(*var));
-      }
-
-      for (Node *func : p.functions) {
-        auto f = std::get<FunDef>(*func);
-        indent(depth + 1);
-        println("FunDef {}({})", f.name, join_params(f.params));
-        dump_ast(f.body, depth + 2);
-      }
+      dumper(id.value, depth + 1);
     },
     [&](const Block &b) {
       println("Block");
-      for (const Node *s : b.stmts) dump_ast(s, depth + 1);
+      for (const Node *s : b.stmts) dumper(s, depth + 1);
     },
     [&](const ExtrnDecl &x) {
       print("Extrn");
-      for (Node *n : x.names) print(" {}", std::get<Name>(*n).name);
+      for (const auto &[name, _] : x.names) print(" {}", name);
       println("");
     },
     [&](const FunCall &c) {
       println("Call");
       indent(depth + 1); println("callee:");
-      dump_ast(c.callee, depth + 2);
+      dumper(c.callee, depth + 2);
       indent(depth + 1); println("args:");
-      for (const Node *a : c.args) dump_ast(a, depth + 2);
+      for (const Node *a : c.args) dumper(a, depth + 2);
     },
     [&](const BinOp &b) {
       println("BinOp '{}'", b.op);
-      dump_ast(b.lhs, depth + 1);
-      dump_ast(b.rhs, depth + 1);
+      dumper(b.lhs, depth + 1);
+      dumper(b.rhs, depth + 1);
     },
     [&](const IfStmt &i) {
       println("If");
-      dump_ast(i.cond, depth + 1);
-      dump_ast(i.then_body, depth + 1);
-      if (i.else_body) dump_ast(i.else_body, depth + 1);
+      dumper(i.cond, depth + 1);
+      dumper(i.then_body, depth + 1);
+      if (i.else_body) dumper(i.else_body, depth + 1);
     },
     [&](const Name &n)   { println("Name {}", n.name); },
     [&](const Number &n) { println("Number {}", n.value); },
@@ -262,7 +265,7 @@ void dump_ast(const Node *node, int depth)
     [&](const String &s) { println("String \"{}\"", s.value); },
     [&](const FunDef &f) {
       println("FunDef {}({})", f.name, join_params(f.params));
-      dump_ast(f.body, depth + 1);
+      dumper(f.body, depth + 1);
     },
-  }, *node);
+  }, *n);
 }

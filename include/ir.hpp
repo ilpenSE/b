@@ -24,13 +24,12 @@ struct Scope {
 
   template <typename F> requires std::invocable<F, Location, std::string_view>
   void add_extrn(const ExtrnDecl &ed, F on_collision) {
-    for (Node *n : ed.names) {
-      auto name = std::get<Name>(*n).name;
+    for (const auto &[name, loc] : ed.names) {
       if (symbols.contains(name)) {
-        on_collision(n->loc, name);
+        on_collision(loc, name);
         continue;
       }
-      symbols[name] = {.type=SymbolType::Extrn, .loc=n->loc};
+      symbols[name] = {.type=SymbolType::Extrn, .loc=loc};
     }
   }
 
@@ -41,17 +40,16 @@ struct Scope {
   template <typename F> requires std::invocable<F, Location, std::string_view>
   void add_auto(const AutoDecl &ad, int &nslots, F on_collision = {})
   {
-    for (Node *n : ad.vars) {
-      auto av = std::get<AutoVar>(*n);
-      if (symbols.contains(av.name)) {
-        on_collision(n->loc, av.name);
+    for (const auto &[name, size, loc] : ad.vars) {
+      if (symbols.contains(name)) {
+        on_collision(loc, name);
         continue;
       }
-      if (av.size) {
-        symbols[av.name] = {.type=SymbolType::Auto, .loc=n->loc, .is_vector=true, .size=*av.size + 1, .slot=nslots};
-        nslots += *av.size + 1;
+      if (size) {
+        symbols[name] = {.type=SymbolType::Auto, .loc=loc, .is_vector=true, .size=*size + 1, .slot=nslots};
+        nslots += *size + 1;
       } else
-        symbols[av.name] = {.type=SymbolType::Auto, .loc=n->loc, .slot=nslots++};
+        symbols[name] = {.type=SymbolType::Auto, .loc=loc, .slot=nslots++};
     }
   }
 
@@ -209,8 +207,8 @@ class IR {
   void generate_global(const VarDef &var);
   // TODO: generate while auto and other statements...
 
-  void declare_global(Node *var);
-  void define_function(Node *func);
+  void declare_global(const VarDef &var);
+  void define_function(const FunDef &func);
 
   // Makers for operand
   Operand make_str(const std::string &str);

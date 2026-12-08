@@ -9,18 +9,59 @@
 
 enum class Keyword { None, Auto, Extrn, Goto, If, Else, While, Switch, Case, Return };
 
-extern const char *to_cstr(Keyword keyword);
+constexpr std::string_view to_string(Keyword keyword)
+{
+  switch (keyword) {
+  case Keyword::Auto: return "auto";
+  case Keyword::Extrn: return "extrn";
+  case Keyword::Goto: return "goto";
+  case Keyword::If: return "if";
+  case Keyword::Else: return "else";
+  case Keyword::While: return "while";
+  case Keyword::Switch: return "switch";
+  case Keyword::Case: return "case";
+  case Keyword::Return: return "return";
+  default: return "<invalid>";
+  }
+}
+
 extern Keyword keyword_of(std::string_view s);
 
 template <>
-struct std::formatter<Keyword> : std::formatter<std::string> {
+struct std::formatter<Keyword> : std::formatter<std::string_view> {
   auto format(Keyword keyword, std::format_context& ctx) const
   {
-    return std::formatter<std::string>::format(to_cstr(keyword), ctx);
+    return std::formatter<std::string_view>::format(to_string(keyword), ctx);
   }
 };
 
-extern int binop_prec(TokenType t);
+constexpr int binop_prec(TokenType t)
+{
+  switch (t) {
+  case TokenType::Asterisk:
+  case TokenType::Slash:
+  case TokenType::Mod:     return 10;
+
+  case TokenType::Plus:
+  case TokenType::Minus:       return 9;
+
+  case TokenType::Shl:
+  case TokenType::Shr:         return 8;
+
+  case TokenType::LessThan:
+  case TokenType::LessEq:
+  case TokenType::GreaterThan:
+  case TokenType::GreaterEq:   return 7;
+
+  case TokenType::EqEq:
+  case TokenType::NotEq:       return 6;
+
+  case TokenType::Ampersand:   return 5;
+  case TokenType::Pipe:        return 4;
+
+  default:                     return -1;
+  }
+}
 
 struct Node;
 
@@ -28,25 +69,27 @@ struct Node;
 struct Number { int64_t value; };
 struct String { std::string value; };
 struct Char   { uint64_t value; };
-struct Name   { std::string_view name; };
+struct Name   { std::string_view name; Location loc; };
 
 // definition
 struct FunDef {
   std::string_view name;
-  std::vector<Node *> params;
+  std::vector<Name> params;
   Node *body;
+  Location loc;
 };
 struct VarDef {
   std::string_view name;
   bool is_vector = false;
   std::optional<int64_t> size = std::nullopt; // v[] -> nullopt
   std::vector<Node *> values;
+  Location loc;
 };
 
 // statement
 struct Block      { std::vector<Node *> stmts; };
 struct IfStmt     { Node *cond, *then_body, *else_body; };
-struct ExtrnDecl  { std::vector<Node *> names; };
+struct ExtrnDecl  { std::vector<Name> names; };
 struct GotoStmt   { Node *label; };
 struct ReturnStmt { Node *ret_val; };
 struct WhileStmt  { Node *cond; Node *body; };
@@ -75,20 +118,20 @@ struct AddrOf  { Node *operand; };
 struct AutoVar {
   std::string_view name;
   std::optional<int64_t> size; // nullopt: single word, value: size of vector
+  Location loc;
 };
-struct AutoDecl { std::vector<Node *> vars; };
+struct AutoDecl { std::vector<AutoVar> vars; };
 
 struct Program {
-  std::vector<Node *> functions; // FunDef
-  std::vector<Node *> globals;   // VarDef
+  std::vector<FunDef> functions;
+  std::vector<VarDef> globals;
 };
 
 using NodeVariant = std::variant<
   Number, String, Char, Name, BinOp, FunCall,
-  ExtrnDecl, IfStmt, Block, FunDef, Null, Program,
+  ExtrnDecl, IfStmt, Block, FunDef, Null, AutoDecl,
   IncDec, Unary, Ternary, Assign, Deref, AddrOf, VarDef,
-  GotoStmt, ReturnStmt, WhileStmt, Label, SwitchStmt, CaseLabel,
-  AutoDecl, AutoVar
+  GotoStmt, ReturnStmt, WhileStmt, Label, SwitchStmt, CaseLabel
 >;
 
 struct Node : NodeVariant {
@@ -197,14 +240,26 @@ class Parser {
   void report_error(std::format_string<Args...> fmt, Args &&...args)
   { report_error({}, fmt, std::forward<Args>(args)...); }
 
-  bool expect(TokenType type);
-  void consume();
-  bool iskey(Keyword keyword);
+  bool expect(TokenType type)
+  {
+    if (m_tok.type != type) return false;
+    consume();
+    return true;
+  }
+
+  bool iskey(Keyword keyword) const
+  {
+    return (m_tok.type == TokenType::Ident && keyword_of(m_tok.lexeme) == keyword);
+  }
+
+  void consume()
+  { m_tok = m_next; m_next = m_l.next(); }
 
   std::string escape_chars(Token lit);
   uint64_t pack_chars(std::string_view sv);
 
-  Node *parse_func(std::string_view name, Location loc);
+  FunDef parse_func(std::string_view name, Location loc);
+  VarDef parse_global(std::string_view name, Location loc);
   Node *parse_stmt();
 
   Node *parse_atom();
@@ -230,7 +285,7 @@ class Parser {
 public:
   Parser(Lexer &lexer, const File &f) : m_l(lexer), m_tu(f) { consume(); consume(); }
 
-  Node *parse_program();
+  Program parse_program();
 
   auto error_count() const { return m_nerr; }
 };

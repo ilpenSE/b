@@ -2,32 +2,32 @@
 
 Module IR::generate(Program program)
 {
-  for (Node *var : program.globals)   declare_global(var);
-  for (Node *func : program.functions) define_function(func);
+  for (const FunDef &fun : program.functions) define_function(fun);
+  for (const VarDef &var : program.globals)   declare_global(var);
 
   return std::move(m_module);
 }
 
-void IR::define_function(Node *func)
+void IR::define_function(const FunDef &fn)
 {
-  auto fn = std::get<FunDef>(*func);
-
   Function fctx;
   fctx.scope = new Scope;
   fctx.scope->parent = &m_global;
 
-  for (size_t i = 0; i < fn.params.size(); i++) {
-    Node *nparam = fn.params[i];
-    auto name = std::get<Name>(*nparam).name;
-    fctx.scope->symbols[name] = {.type=SymbolType::Param, .loc=nparam->loc, .slot=(int)i};
+  for (int i = 0; auto &[name, loc] : fn.params) {
+    fctx.scope->symbols[name] = {.type=SymbolType::Param, .loc=loc, .slot=(int)i};
+    i++;
   }
   fctx.nparams = fn.params.size();
 
-  auto block = std::get<Block>(*fn.body);
   fctx.blocks.push_back({}); // root block
   fctx.current_block = &fctx.blocks[0];
 
-  for (Node *stmt : block.stmts) {
+  std::vector<Node *> stmts;
+  if (auto it = std::get_if<Block>(fn.body)) {
+    stmts = std::move(it->stmts);
+  } else stmts = {fn.body};
+  for (Node *stmt : stmts) {
     if (is_expr(stmt)) {
       expr_operand(fctx, stmt);
       continue;
@@ -53,12 +53,10 @@ void IR::define_function(Node *func)
   m_module.functions[fn.name] = fctx;
 }
 
-void IR::declare_global(Node *var)
+void IR::declare_global(const VarDef &vd)
 {
-  auto vd = std::get<VarDef>(*var);
-
   if (m_module.globals.contains(vd.name)) {
-    report_error(var->loc, "redefinition of '{}'", vd.name);
+    report_error(vd.loc, "redefinition of '{}'", vd.name);
     return;
   }
 
@@ -73,7 +71,7 @@ void IR::declare_global(Node *var)
   } else if (vd.size) { // x[NUMBER]
     data.words = *vd.size + 1; // Original B: v[n] means v has n + 1 words
     if (vd.values.size() > data.words) {
-      report_error(var->loc, "too many initializers ({}) for vector with explicit size: {}", vd.values.size(), data.words);
+      report_error(vd.loc, "too many initializers ({}) for vector with explicit size: {}", vd.values.size(), data.words);
     }
   } else { // x[]
     data.words = vd.values.size();
@@ -134,7 +132,7 @@ Operand IR::expr_operand(Function &fn, Node *n)
       }
 
       if (!std::holds_alternative<Name>(*fc.callee)) {
-        report_error(fc.callee->loc, "only functions call be called");
+        report_error(fc.callee->loc, "only functions can be called");
         return;
       }
       Operand callee = {.type=OperandType::Label, .name=std::get<Name>(*fc.callee).name};

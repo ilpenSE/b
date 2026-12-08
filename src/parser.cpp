@@ -1,10 +1,10 @@
 #include "parser.hpp"
 #include <unordered_map>
 
-Node *Parser::parse_program()
+Program Parser::parse_program()
 {
-  std::vector<Node *> functions;
-  std::vector<Node *> globals;
+  std::vector<FunDef> functions;
+  std::vector<VarDef> globals;
 
   while (!expect(TokenType::End)) {
     if (m_tok.type == TokenType::Ident) {
@@ -17,27 +17,7 @@ Node *Parser::parse_program()
         functions.push_back(parse_func(name, loc));
       } else {
         // Global constant definition
-        VarDef def{.name=name};
-        if (expect(TokenType::OBracket)) {
-          def.is_vector = true;
-          if (m_tok.type == TokenType::Number) {
-            Node *n = parse_primary();
-            def.size = std::get<Number>(*n).value;
-          }
-          if (!expect(TokenType::CBracket)) report_error("expected ']'");
-        }
-
-        if (m_tok.type != TokenType::Semicolon) {
-          while (true) {
-            Node *v = parse_ival();
-            if (v) def.values.push_back(v);
-            if (expect(TokenType::Comma)) continue;
-            break;
-          }
-        }
-
-        if (!expect(TokenType::Semicolon)) report_error("expected ';'");
-        globals.push_back(node(std::move(def), loc));
+        globals.push_back(parse_global(name, loc));
       }
     } else {
       report_error("expected an identifier");
@@ -45,7 +25,32 @@ Node *Parser::parse_program()
     }
   }
 
-  return node(Program{.functions=std::move(functions), .globals=std::move(globals)}, {});
+  return {.functions=std::move(functions), .globals=std::move(globals)};
+}
+
+VarDef Parser::parse_global(std::string_view name, Location loc)
+{
+  VarDef def{.name=name, .loc=loc};
+  if (expect(TokenType::OBracket)) {
+    def.is_vector = true;
+    if (m_tok.type == TokenType::Number) {
+      Node *n = parse_primary();
+      def.size = std::get<Number>(*n).value;
+    }
+    if (!expect(TokenType::CBracket)) report_error("expected ']'");
+  }
+
+  if (m_tok.type != TokenType::Semicolon) {
+    while (true) {
+      Node *v = parse_ival();
+      if (v) def.values.push_back(v);
+      if (expect(TokenType::Comma)) continue;
+      break;
+    }
+  }
+
+  if (!expect(TokenType::Semicolon)) report_error("expected ';'");
+  return def;
 }
 
 Node *Parser::parse_stmt()
@@ -123,11 +128,10 @@ Node *Parser::parse_autodecl()
   Location saved_loc = m_tok.loc;
   consume(); // auto
 
-  std::vector<Node *> vars;
+  std::vector<AutoVar> vars;
 
   while (m_tok.type == TokenType::Ident) {
-    AutoVar var{.name=m_tok.lexeme};
-    Location var_loc = m_tok.loc;
+    AutoVar var{.name=m_tok.lexeme, .loc=m_tok.loc};
     consume(); // name
 
     if (m_tok.type == TokenType::Number) {
@@ -139,7 +143,7 @@ Node *Parser::parse_autodecl()
       consume();
     }
 
-    vars.push_back(node(AutoVar{std::move(var)}, var_loc));
+    vars.push_back(std::move(var));
 
     if (expect(TokenType::Comma)) continue;
     break;
@@ -192,9 +196,9 @@ Node *Parser::parse_extrn()
 {
   Location saved_loc = m_tok.loc;
   consume(); // extrn
-  std::vector<Node *> names;
+  std::vector<Name> names;
   while (m_tok.type == TokenType::Ident) {
-    names.push_back(node(Name{m_tok.lexeme}, m_tok.loc));
+    names.push_back({m_tok.lexeme, m_tok.loc});
     consume();
     if (expect(TokenType::Comma)) continue;
     if (!expect(TokenType::Semicolon)) report_error("expected ',' or';'");
@@ -430,15 +434,15 @@ Node *Parser::parse_postfix()
   return e;
 }
 
-Node *Parser::parse_func(std::string_view name, Location loc)
+FunDef Parser::parse_func(std::string_view name, Location loc)
 {
-  std::vector<Node *> params{};
+  std::vector<Name> params{};
   while (!expect(TokenType::CParen)) {
     if (m_tok.type != TokenType::Ident) {
       report_error("expected an identifier in function parameters");
       break;
     }
-    params.push_back(node(Name{m_tok.lexeme}, m_tok.loc));
+    params.push_back(Name{m_tok.lexeme, m_tok.loc});
     consume();
 
     if (expect(TokenType::Comma)) continue;
@@ -450,7 +454,7 @@ Node *Parser::parse_func(std::string_view name, Location loc)
   if (m_tok.type != TokenType::Semicolon && m_tok.type == TokenType::OCurly) {
     body = parse_stmt();
   } else report_error("expected '{{'");
-  return node(FunDef{name, std::move(params), body}, loc);
+  return {name, std::move(params), body, loc};
 }
 
 // Helpers
@@ -499,66 +503,8 @@ uint64_t Parser::pack_chars(std::string_view sv)
   return v;
 }
 
-bool Parser::expect(TokenType type)
+Keyword keyword_of(std::string_view s)
 {
-  if (m_tok.type != type) return false;
-  consume();
-  return true;
-}
-
-bool Parser::iskey(Keyword keyword)
-{
-  return (m_tok.type == TokenType::Ident && keyword_of(m_tok.lexeme) == keyword);
-}
-
-void Parser::consume()
-{ m_tok = m_next; m_next = m_l.next(); }
-
-int binop_prec(TokenType t)
-{
-  switch (t) {
-  case TokenType::Asterisk:
-  case TokenType::Slash:
-  case TokenType::Mod:     return 10;
-
-  case TokenType::Plus:
-  case TokenType::Minus:       return 9;
-
-  case TokenType::Shl:
-  case TokenType::Shr:         return 8;
-
-  case TokenType::LessThan:
-  case TokenType::LessEq:
-  case TokenType::GreaterThan:
-  case TokenType::GreaterEq:   return 7;
-
-  case TokenType::EqEq:
-  case TokenType::NotEq:       return 6;
-
-  case TokenType::Ampersand:   return 5;
-  case TokenType::Pipe:        return 4;
-
-  default:                     return -1;
-  }
-}
-
-const char *to_cstr(Keyword keyword)
-{
-  switch (keyword) {
-  case Keyword::Auto: return "auto";
-  case Keyword::Extrn: return "extrn";
-  case Keyword::Goto: return "goto";
-  case Keyword::If: return "if";
-  case Keyword::Else: return "else";
-  case Keyword::While: return "while";
-  case Keyword::Switch: return "switch";
-  case Keyword::Case: return "case";
-  case Keyword::Return: return "return";
-  default: return "<invalid>";
-  }
-}
-
-Keyword keyword_of(std::string_view s) {
   static const std::unordered_map<std::string_view, Keyword> table = {
     {"auto", Keyword::Auto},   {"extrn", Keyword::Extrn},
     {"goto", Keyword::Goto},   {"if", Keyword::If},
