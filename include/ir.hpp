@@ -125,9 +125,9 @@ OPERAND_TYPES
 }
 
 struct Operand {
-  OperandType type;
+  OperandType type{};
   int64_t imm = 0;
-  std::string_view name;
+  std::string_view name{};
   int idx = 0;
 
   std::string to_string() const
@@ -139,6 +139,7 @@ struct Operand {
   {
     switch (type) {
     case OperandType::Reg:
+      return std::format("{}", idx);
     case OperandType::Imm:
       return std::format("{}", imm);
     case OperandType::Global:
@@ -178,6 +179,12 @@ struct GlobalData {
   X(Not) \
   X(Neg) \
   X(Jmp) \
+  X(Gt) \
+  X(Ge) \
+  X(Lt) \
+  X(Le) \
+  X(Eq) \
+  X(NotEq) \
   X(Br) \
 
 enum class Op {
@@ -235,6 +242,22 @@ constexpr Op binop_of(TokenType tt)
   case TokenType::ShrAssign:
   case TokenType::Shr:
     return Op::Shr;
+  case TokenType::Inc:
+    return Op::Add;
+  case TokenType::Dec:
+    return Op::Sub;
+  case TokenType::GreaterThan:
+    return Op::Gt;
+  case TokenType::LessThan:
+    return Op::Lt;
+  case TokenType::LessEq:
+    return Op::Le;
+  case TokenType::GreaterEq:
+    return Op::Ge;
+  case TokenType::EqEq:
+    return Op::Eq;
+  case TokenType::NotEq:
+    return Op::NotEq;
   default: return Op::None;
   }
 }
@@ -309,6 +332,37 @@ class IR {
   void define_function(const FunDef &func);
   void generate_stmt(Function &fn, const Node *stmt);
   void generate_ifstmt(Function &fn, const IfStmt &ifstmt);
+  void generate_whilestmt(Function &fn, const WhileStmt &whilestmt);
+  void generate_return(Function &fn, const ReturnStmt &retstmt);
+  void generate_ternary(Function &fn, const Ternary &t, Operand &out);
+
+  template <typename ThenF, typename ElseF>
+  requires std::invocable<ThenF, const Node *> && std::invocable<ElseF, const Node *>
+  void generate_conditional(Function &fn, const Node *cond,
+                            const Node *then_case, const Node *else_case,
+                            ThenF on_then, ElseF on_else)
+  {
+    size_t then_b = fn.new_block("cond.then");
+    size_t else_b = else_case ? fn.new_block("cond.else") : -1;
+    size_t end_b = fn.new_block("cond.end");
+
+    auto condition = expr_operand(fn, cond);
+
+    emit(fn, {.op=Op::Br, .a=condition, .b=make_block(then_b),
+              .args={make_block(else_case ? else_b : end_b)}});
+
+    fn.set_block(then_b);
+    on_then(then_case);
+    emit_jmp_if_open(fn, end_b);
+
+    if (else_case) {
+      fn.set_block(else_b);
+      on_else(else_case);
+      emit_jmp_if_open(fn, end_b);
+    }
+
+    fn.set_block(end_b);
+  }
 
   // Makers for operand
   Operand make_str(const std::string &str);
@@ -324,6 +378,7 @@ class IR {
   void emit(Function &fn, const Instr &instr);
   Operand emit_binop (Function &func, TokenType op, const Operand &lhs, const Operand &rhs);
   Operand emit_unary (Function &func, Op op, const Operand &s);
+  void emit_store(Function &fn, const Operand &dst, const Operand &src);
   Operand emit_load  (Function &func, const Operand &s);
   Operand emit_addrof(Function &func, const Operand &s);
   void emit_jmp_if_open(Function &func, size_t bidx);

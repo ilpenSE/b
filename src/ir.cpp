@@ -35,6 +35,11 @@ void IR::define_function(const FunDef &fn)
     generate_stmt(fctx, stmt);
   }
 
+  // finish function, implicit return to all unfinished labels
+  for (size_t i = 0; i < fctx.blocks.size(); i++) {
+    if (!fctx.is_terminated(i)) fctx.blocks[i].instrs.push_back({.op=Op::Ret, .a=make_imm(0)});
+  }
+
   m_module.functions[fn.name] = fctx;
 }
 
@@ -57,8 +62,14 @@ void IR::generate_stmt(Function &fn, const Node *stmt)
         report_error(loc, "redefition of automatic variable '{}'", name);
       });
     },
-    [&](const IfStmt &ifstmt){
-      generate_ifstmt(fn, ifstmt);
+    [&](const ReturnStmt &s){
+      generate_return(fn, s);
+    },
+    [&](const WhileStmt &ws){
+      generate_whilestmt(fn, ws);
+    },
+    [&](const IfStmt &is){
+      generate_ifstmt(fn, is);
     },
     [&](const Null &){},
     [&](auto){
@@ -68,28 +79,37 @@ void IR::generate_stmt(Function &fn, const Node *stmt)
   }, *stmt);
 }
 
-void IR::generate_ifstmt(Function &fn, const IfStmt &ifstmt)
+void IR::generate_whilestmt(Function &fn, const WhileStmt &ws)
 {
-  size_t then_b = fn.new_block("if.then");
-  size_t else_b = ifstmt.else_body ? fn.new_block("if.else") : -1;
-  size_t end_b = fn.new_block("if.end");
+}
 
-  auto cond = expr_operand(fn, ifstmt.cond);
+void IR::generate_ifstmt(Function &fn, const IfStmt &s)
+{
+  generate_conditional(fn, s.cond, s.then_body, s.else_body,
+                       [&](const Node *n){
+                         generate_stmt(fn, n);
+                       },
+                       [&](const Node *n){
+                         generate_stmt(fn, n);
+                       });
+}
 
-  emit(fn, {.op=Op::Br, .a=cond, .b=make_block(then_b),
-            .args={make_block(ifstmt.else_body ? else_b : end_b)}});
+void IR::generate_ternary(Function &fn, const Ternary &t, Operand &out)
+{
+  generate_conditional(fn, t.cond, t.then_expr, t.else_expr,
+                       [&](const Node *n){
+                         emit_store(fn, out, expr_operand(fn, n));
+                       },
+                       [&](const Node *n){
+                         emit_store(fn, out, expr_operand(fn, n));
+                       });
+}
 
-  fn.set_block(then_b);
-  generate_stmt(fn, ifstmt.then_body);
-  emit_jmp_if_open(fn, end_b);
-
-  if (ifstmt.else_body) {
-    fn.set_block(else_b);
-    generate_stmt(fn, ifstmt.else_body);
-    emit_jmp_if_open(fn, end_b);
-  }
-
-  fn.set_block(end_b);
+void IR::generate_return(Function &fn, const ReturnStmt &retstmt)
+{
+  auto operand = retstmt.ret_val ? expr_operand(fn, retstmt.ret_val) : make_imm(0);
+  emit(fn, {.op=Op::Ret, .a=std::move(operand)});
+  fn.set_block(fn.new_block("unreachable"));
 }
 
 void IR::emit_jmp_if_open(Function &func, size_t bidx)
@@ -184,6 +204,9 @@ Operand IR::expr_operand(Function &fn, const Node *n)
 
       r = emit_func(fn, callee, std::move(args));
     },
+    [&](const Ternary &t){
+      generate_ternary(fn, t, r);
+    },
     [&](const Unary &u){
       auto operand = expr_operand(fn, u.operand);
       r = emit_unary(fn, unary_op_of(u.op), operand);
@@ -193,6 +216,13 @@ Operand IR::expr_operand(Function &fn, const Node *n)
       auto rhs = expr_operand(fn, bo.rhs);
 
       r = emit_binop(fn, bo.op, lhs, rhs);
+    },
+    [&](const IncDec &id){
+      auto loc = lvalue_operand(fn, id.value);
+      Operand old = emit_load(fn, loc);
+      Operand neu = emit_binop(fn, id.op, old, make_imm(1));
+      emit_store(fn, loc, neu);
+      r = id.prefix ? neu : old;
     },
     [&](const Assign &as){
       auto lhs = lvalue_operand(fn, as.target);
@@ -206,7 +236,7 @@ Operand IR::expr_operand(Function &fn, const Node *n)
         val = emit_binop(fn, as.op, old, rhs);
       }
 
-      emit(fn, {.op=Op::Store, .a=lhs, .b=val});
+      emit_store(fn, lhs, val);
       r = val;
     },
     [&](Deref d){
@@ -278,7 +308,7 @@ void IR::emit(Function &fn, const Instr &instr)
 Operand IR::emit_binop(Function &fn, TokenType op, const Operand &lhs, const Operand &rhs)
 {
   Operand dst = new_reg(fn);
-  emit(fn, {.op=binop_of(op), .a=lhs, .b=rhs});
+  emit(fn, {.op=binop_of(op), .dst=dst, .a=lhs, .b=rhs});
   return dst;
 }
 
@@ -288,6 +318,9 @@ Operand IR::emit_unary(Function &fn, Op op, const Operand &s)
   emit(fn, {.op=op, .dst=dst, .a=s});
   return dst;
 }
+
+void IR::emit_store(Function &fn, const Operand &dst, const Operand &src)
+{ emit(fn, {.op=Op::Store, .dst=dst, .a=src}); }
 
 Operand IR::emit_load(Function &fn, const Operand &s)
 { return emit_unary(fn, Op::Load, s); }

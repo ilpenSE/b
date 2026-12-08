@@ -78,22 +78,23 @@ struct AutoVar;
   X(Block,      std::vector<Node *> stmts; ) \
   X(IfStmt,     Node *cond, *then_body, *else_body; ) \
   X(ExtrnDecl,  std::vector<Name> names; ) \
-  X(GotoStmt,   Node *label; ) \
   X(ReturnStmt, Node *ret_val; ) \
-  X(WhileStmt,  Node *cond; Node *body; ) \
-  X(SwitchStmt, Node *cond, *body; ) \
-  X(CaseLabel,  Node *value, *body; ) \
-  X(Label,      std::string_view name; Node *body; ) \
   X(Null,       ) \
   X(FunCall,    Node *callee; std::vector<Node *> args; ) \
-  X(IncDec,     bool prefix; TokenType op; Node *value; ) \
   X(BinOp,      TokenType op; Node *lhs; Node *rhs; ) \
   X(Unary,      TokenType op; Node *operand; ) \
-  X(Ternary,    Node *cond, *then_expr, *else_expr; ) \
   X(Assign,     TokenType op; Node *target, *value; ) \
   X(Deref,      Node *operand; ) \
   X(AddrOf,     Node *operand; ) \
   X(AutoDecl,   std::vector<AutoVar> vars; ) \
+  X(IncDec,     bool prefix; TokenType op; Node *value; ) \
+  X(Ternary,    Node *cond, *then_expr, *else_expr; ) \
+  \
+  X(GotoStmt,   Node *label; ) \
+  X(WhileStmt,  Node *cond; Node *body; ) \
+  X(SwitchStmt, Node *cond, *body; ) \
+  X(CaseLabel,  Node *value, *body; ) \
+  X(Label,      std::string_view name; Node *body; ) \
 
 #define X(StName, ...) struct StName { __VA_ARGS__ };
 AST_NODES
