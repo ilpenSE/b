@@ -11,12 +11,15 @@ Module IR::generate(Program program)
 void IR::define_function(const FunDef &fn)
 {
   Function fctx;
-  fctx.scope = new Scope;
-  fctx.scope->parent = &m_global;
+  fctx.scope.parent = &m_global;
 
-  for (int i = 0; auto &[name, loc] : fn.params) {
-    fctx.scope->symbols[name] = {.type=SymbolType::Param, .loc=loc, .slot=(int)i};
-    i++;
+  for (auto &[name, loc] : fn.params) {
+    int slot = fctx.nslots++;
+    if (fctx.scope.symbols.contains(name)) {
+      report_error(loc, "duplicate parameter: '{}'", name);
+      continue;
+    }
+    fctx.scope.symbols[name] = {.type=SymbolType::Param, .loc=loc, .slot=slot};
   }
   fctx.nparams = fn.params.size();
 
@@ -35,10 +38,10 @@ void IR::define_function(const FunDef &fn)
 
     std::visit(overloaded{
       [&](const ExtrnDecl &ed){
-        fctx.scope->add_extrn(ed);
+        fctx.scope.add_extrn(ed);
       },
       [&](const AutoDecl &ad){
-        fctx.scope->add_auto(ad, fctx.nslots, [this](Location loc, std::string_view name){
+        fctx.scope.add_auto(ad, fctx.nslots, [this](Location loc, std::string_view name){
           report_error(loc, "redefition of automatic variable '{}'", name);
         });
       },
@@ -56,7 +59,7 @@ void IR::define_function(const FunDef &fn)
 void IR::declare_global(const VarDef &vd)
 {
   if (m_module.globals.contains(vd.name)) {
-    report_error(vd.loc, "redefinition of '{}'", vd.name);
+    report_error(vd.loc, "redefinition of global variable '{}'", vd.name);
     return;
   }
 
@@ -64,7 +67,7 @@ void IR::declare_global(const VarDef &vd)
   data.is_vector = vd.is_vector;
 
   for (Node *n : vd.values)
-    data.inits.push_back(const_operand(&m_global, n));
+    data.inits.push_back(const_operand(m_global, n));
 
   if (!vd.is_vector) { // x
     data.words = std::max<int>(1, vd.values.size());
@@ -85,7 +88,7 @@ Operand IR::lvalue_operand(Function &fn, Node *n)
   Operand ret = make_imm(0);
   std::visit(overloaded{
     [&](Name id){
-      Symbol *s = fn.scope->lookup(id.name);
+      auto s = fn.scope.lookup(id.name);
       if (!s) {
         report_error(n->loc, "undeclared identifier: '{}'", id.name);
         return;
@@ -100,7 +103,7 @@ Operand IR::lvalue_operand(Function &fn, Node *n)
         ret = {.type=OperandType::Global, .name=id.name};
         break;
       case SymbolType::Extrn: {
-        Symbol *g = m_global.lookup(id.name);
+        auto g = m_global.lookup(id.name);
         if (g && g->type == SymbolType::Global) {
           ret = {.type=OperandType::Global, .name=id.name};
         } else ret = {.type=OperandType::Label, .name=id.name};
@@ -176,7 +179,7 @@ Operand IR::expr_operand(Function &fn, Node *n)
     [&](Name ident){
       auto name = ident.name;
 
-      Symbol *s = fn.scope->lookup(name);
+      auto s = fn.scope.lookup(name);
       if (!s) {
         report_error(n->loc, "undeclared identifier: '{}'", name);
         return;
@@ -204,13 +207,13 @@ Operand IR::expr_operand(Function &fn, Node *n)
   return r;
 }
 
-Operand IR::const_operand(Scope *scope, Node *n)
+Operand IR::const_operand(const Scope &scope, Node *n)
 {
   if (auto *num = std::get_if<Number>(n)) return make_imm(num->value);
   if (auto *ch = std::get_if<Char>(n)) return make_imm(ch->value);
   if (auto *str = std::get_if<String>(n)) return make_str(str->value);
   if (auto *ident = std::get_if<Name>(n)) {
-    Symbol *s = scope->lookup(ident->name);
+    auto s = scope.lookup(ident->name);
     if (s) {
       if (s->type != SymbolType::Global) {
         report_error(n->loc, "expression is not constant");
@@ -266,4 +269,87 @@ Operand IR::make_str(const std::string &str)
   // TODO: String interning here
   m_module.strings.push_back(str);
   return {.type=OperandType::Str, .idx=(int)m_module.strings.size() - 1};
+}
+
+template <typename... Args>
+void format_append(std::string &out, std::format_string<Args...> fmt, Args &&...args)
+{
+  std::format_to(std::back_inserter(out), fmt, std::forward<Args>(args)...);
+}
+
+std::string Module::to_string(size_t indentation)
+{
+  std::string result;
+  int state = 0;
+
+  auto append_op = [&](const Operand &o){
+    if (state == 1 || state == 2) {
+      result += ", ";
+      state = 0;
+    } else if (state == 0) state = 1;
+    result += o.to_string();
+  };
+
+  auto indent = [&](){
+    for (size_t i = 0; i < indentation; i++) result += ' ';
+  };
+
+  for (auto &[name, data] : globals) {
+    format_append(result, "global {}", name);
+
+    if (data.is_vector) {
+      format_append(result, "[{}]", data.words);
+    }
+
+    result += " = ";
+    for (size_t i = 0; i < data.words; i++) {
+      if (i != 0) result += ", ";
+      if (i < data.inits.size()) {
+        result += data.inits[i].to_string();
+      } else {
+        result += "Imm(0)";
+      }
+    }
+    result += "\n";
+  }
+
+  result += "\n";
+  for (auto &[name, ctx] : functions) {
+#if 0 // DEBUG
+    for (auto &[name, sym] : ctx.scope.symbols) {
+      println("{}: {}", name, sym);
+    }
+#endif
+
+    format_append(result, "fn {}({}):\n", name, ctx.nparams);
+
+    auto &block = ctx.blocks[0];
+
+    for (auto &instr : block.instrs) {
+      state = 0;
+
+      indent();
+      result += ::to_string(instr.op);
+      result += '(';
+
+      if (instr.dst) append_op(*instr.dst);
+      if (instr.a)   append_op(*instr.a);
+      if (instr.b)   append_op(*instr.b);
+
+      for (auto &a : instr.args) {
+        append_op(a);
+      }
+
+      result += ")\n";
+    }
+  }
+
+  result += "\nstrings:\n";
+  for (size_t i = 0; auto &str : strings) {
+    indent();
+    format_append(result, "{}: '{}'\n", i, str);
+    i++;
+  }
+
+  return result;
 }

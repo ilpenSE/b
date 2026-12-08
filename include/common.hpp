@@ -7,8 +7,39 @@
 #include <source_location>
 
 // simple wrapper for std::visit because STL doesnt provide useful shit
-template<class... Ts> struct overloaded : Ts... { using Ts::operator()...; };
+template<class... Ts> struct overloaded : Ts... {
+  using Ts::operator()...;
+  void operator()(std::monostate) const {}
+};
 template<class... Ts> overloaded(Ts...) -> overloaded<Ts...>;
+
+#define SPECIALIZE_SV_FORMATTER_FOR(Type) \
+template <> \
+struct std::formatter<Type> : std::formatter<std::string_view> { \
+  auto format(Type val, std::format_context& ctx) const \
+  { return std::formatter<std::string_view>::format(to_string(val), ctx); } \
+};
+
+#define SPECIALIZE_STR_FORMATTER_FOR_STRUCT(Type) \
+template <> \
+struct std::formatter<Type> : std::formatter<std::string> { \
+  auto format(Type val, std::format_context& ctx) const \
+  { return std::formatter<std::string>::format(val.to_string(), ctx); } \
+};
+
+#define SPECIALIZE_SV_FORMATTER_FOR_STRUCT(Type) \
+template <> \
+struct std::formatter<Type> : std::formatter<std::string_view> { \
+  auto format(Type val, std::format_context& ctx) const \
+  { return std::formatter<std::string_view>::format(val.to_string(), ctx); } \
+};
+
+#define SPECIALIZE_FORMATTER_FOR(Type, ...) \
+template <> \
+struct std::formatter<Type> : std::formatter<std::string> { \
+  auto format(Type val, std::format_context& ctx) const \
+  { return std::format_to(ctx.out(), __VA_ARGS__); } \
+};
 
 struct File {
   std::string name;

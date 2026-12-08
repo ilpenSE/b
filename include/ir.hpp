@@ -4,9 +4,30 @@
 #include "parser.hpp"
 #include <unordered_map>
 
+#define SYMBOL_TYPES \
+  X(Global) \
+  X(Function) \
+  X(Extrn) \
+  X(Auto) \
+  X(Param)
+
 enum class SymbolType {
-  Global, Function, Extrn, Auto, Param
+#define X(Enum) Enum,
+SYMBOL_TYPES
+#undef X
 };
+
+constexpr std::string_view to_string(SymbolType st)
+{
+  switch (st) {
+#define X(Enum) case SymbolType::Enum: return #Enum;
+SYMBOL_TYPES
+#undef X
+  default: return "<unknown>";
+  }
+}
+
+SPECIALIZE_SV_FORMATTER_FOR(SymbolType);
 
 struct Symbol {
   SymbolType type;
@@ -14,7 +35,17 @@ struct Symbol {
   bool is_vector = false;
   std::optional<int64_t> size;
   int slot = -1; // stack slot index for Auto/Param
+
+  std::string to_string() const {
+    if (type == SymbolType::Auto || type == SymbolType::Param) {
+      return std::format("Symbol{{.type={}, .slot={}, .loc={}}}", type, slot, loc);
+    }
+
+    return std::format("Symbol{{.type={}, .loc={}}}", type, loc);
+  }
 };
+
+SPECIALIZE_STR_FORMATTER_FOR_STRUCT(Symbol);
 
 using Symbols = std::unordered_map<std::string_view, Symbol>;
 
@@ -57,12 +88,12 @@ struct Scope {
     add_extrn(ed, [](Location, std::string_view){});
   }
 
-  Symbol *lookup(std::string_view name)
+  std::optional<Symbol> lookup(std::string_view name) const
   {
-    for (Scope *s = this; s; s = s->parent) {
-      if (auto it = s->symbols.find(name); it != s->symbols.end()) return &it->second;
+    for (const Scope *s = this; s; s = s->parent) {
+      if (auto it = s->symbols.find(name); it != s->symbols.end()) return it->second;
     }
-    return nullptr;
+    return std::nullopt;
   }
 };
 
@@ -90,6 +121,27 @@ struct Operand {
   int64_t imm = 0;
   std::string_view name;
   int idx = 0;
+
+  std::string to_string() const
+  {
+    return std::format("{}({})", ::to_string(type), effective_field());
+  }
+
+  constexpr std::string effective_field() const
+  {
+    switch (type) {
+    case OperandType::Reg:
+    case OperandType::Imm:
+      return std::format("{}", imm);
+    case OperandType::Global:
+    case OperandType::Label:
+      return std::format("{}", name);
+    case OperandType::Str:
+    case OperandType::Slot:
+      return std::format("{}", idx);
+    default: return "<unknown>";
+    }
+  }
 };
 
 struct GlobalData {
@@ -184,7 +236,7 @@ struct BasicBlock {
 
 struct Function {
   std::vector<BasicBlock> blocks{};
-  Scope *scope;
+  Scope scope{};
   int nparams = 0;
   int nslots = 0; // auto + vector space
   int next_reg = 0;
@@ -196,6 +248,9 @@ struct Module {
   std::unordered_map<std::string_view, Function> functions;
   std::unordered_map<std::string_view, GlobalData> globals;
   std::vector<std::string> strings;
+
+  // Converts IR to human-readable string
+  std::string to_string(size_t indent = 4);
 };
 
 class IR {
@@ -212,13 +267,10 @@ class IR {
 
   // Makers for operand
   Operand make_str(const std::string &str);
-  Operand make_imm(int64_t val) {
-    return Operand{.type=OperandType::Imm, .imm=val};
-  }
-  Operand const_operand(Scope *scope, Node *n);
+
+  Operand const_operand(const Scope &scope, Node *n);
   Operand expr_operand(Function &fn, Node *n);
   Operand lvalue_operand(Function &fn, Node *n);
-
 
   Operand new_reg(Function &fn);
 
@@ -250,6 +302,10 @@ class IR {
 
 public:
   IR(const File &f) : m_tu(f) {}
+
+  static Operand make_imm(int64_t val) {
+    return Operand{.type=OperandType::Imm, .imm=val};
+  }
 
   Module generate(Program program);
 };

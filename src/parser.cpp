@@ -506,11 +506,9 @@ uint64_t Parser::pack_chars(std::string_view sv)
 Keyword keyword_of(std::string_view s)
 {
   static const std::unordered_map<std::string_view, Keyword> table = {
-    {"auto", Keyword::Auto},   {"extrn", Keyword::Extrn},
-    {"goto", Keyword::Goto},   {"if", Keyword::If},
-    {"else", Keyword::Else},   {"while", Keyword::While},
-    {"switch", Keyword::Switch}, {"case", Keyword::Case},
-    {"return", Keyword::Return},
+#define X(Enumeration, String) {String, Keyword::Enumeration},
+KEYWORDS
+#undef X
   };
   auto it = table.find(s);
   return it == table.end() ? Keyword::None : it->second;

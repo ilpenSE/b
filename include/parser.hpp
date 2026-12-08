@@ -7,33 +7,37 @@
 #include <variant>
 #include <cstdint>
 
-enum class Keyword { None, Auto, Extrn, Goto, If, Else, While, Switch, Case, Return };
+#define KEYWORDS \
+  X(None, "none") \
+  X(Auto, "auto") \
+  X(Extrn, "extrn") \
+  X(Goto, "goto") \
+  X(If, "if") \
+  X(Else, "else") \
+  X(While, "while") \
+  X(Switch, "switch") \
+  X(Case, "case") \
+  X(Return, "return")
+
+enum class Keyword {
+  #define X(Enumeration, _) Enumeration,
+  KEYWORDS
+  #undef X
+};
 
 constexpr std::string_view to_string(Keyword keyword)
 {
   switch (keyword) {
-  case Keyword::Auto: return "auto";
-  case Keyword::Extrn: return "extrn";
-  case Keyword::Goto: return "goto";
-  case Keyword::If: return "if";
-  case Keyword::Else: return "else";
-  case Keyword::While: return "while";
-  case Keyword::Switch: return "switch";
-  case Keyword::Case: return "case";
-  case Keyword::Return: return "return";
+#define X(Enumeration, String) case Keyword::Enumeration: return String;
+KEYWORDS
+#undef X
   default: return "<invalid>";
   }
 }
 
-extern Keyword keyword_of(std::string_view s);
+SPECIALIZE_SV_FORMATTER_FOR(Keyword);
 
-template <>
-struct std::formatter<Keyword> : std::formatter<std::string_view> {
-  auto format(Keyword keyword, std::format_context& ctx) const
-  {
-    return std::formatter<std::string_view>::format(to_string(keyword), ctx);
-  }
-};
+extern Keyword keyword_of(std::string_view s);
 
 constexpr int binop_prec(TokenType t)
 {
@@ -64,63 +68,57 @@ constexpr int binop_prec(TokenType t)
 }
 
 struct Node;
+struct AutoVar;
 
-// ivals
-struct Number { int64_t value; };
-struct String { std::string value; };
-struct Char   { uint64_t value; };
-struct Name   { std::string_view name; Location loc; };
+#define AST_NODES \
+  X(Number, int64_t value;) \
+  X(Char, uint64_t value;) \
+  X(String, std::string value; ) \
+  X(Name, std::string_view name; Location loc; ) \
+  X(Block,      std::vector<Node *> stmts; ) \
+  X(IfStmt,     Node *cond, *then_body, *else_body; ) \
+  X(ExtrnDecl,  std::vector<Name> names; ) \
+  X(GotoStmt,   Node *label; ) \
+  X(ReturnStmt, Node *ret_val; ) \
+  X(WhileStmt,  Node *cond; Node *body; ) \
+  X(SwitchStmt, Node *cond, *body; ) \
+  X(CaseLabel,  Node *value, *body; ) \
+  X(Label,      std::string_view name; Node *body; ) \
+  X(Null,       ) \
+  X(FunCall,    Node *callee; std::vector<Node *> args; ) \
+  X(IncDec,     bool prefix; TokenType op; Node *value; ) \
+  X(BinOp,      TokenType op; Node *lhs; Node *rhs; ) \
+  X(Unary,      TokenType op; Node *operand; ) \
+  X(Ternary,    Node *cond, *then_expr, *else_expr; ) \
+  X(Assign,     TokenType op; Node *target, *value; ) \
+  X(Deref,      Node *operand; ) \
+  X(AddrOf,     Node *operand; ) \
+  X(AutoDecl,   std::vector<AutoVar> vars; ) \
 
-// definition
-struct FunDef {
-  std::string_view name;
-  std::vector<Name> params;
-  Node *body;
-  Location loc;
-};
-struct VarDef {
-  std::string_view name;
-  bool is_vector = false;
-  std::optional<int64_t> size = std::nullopt; // v[] -> nullopt
-  std::vector<Node *> values;
-  Location loc;
-};
-
-// statement
-struct Block      { std::vector<Node *> stmts; };
-struct IfStmt     { Node *cond, *then_body, *else_body; };
-struct ExtrnDecl  { std::vector<Name> names; };
-struct GotoStmt   { Node *label; };
-struct ReturnStmt { Node *ret_val; };
-struct WhileStmt  { Node *cond; Node *body; };
-struct SwitchStmt { Node *cond, *body; };
-struct CaseLabel  { Node *value, *body; };
-struct Label      { std::string_view name; Node *body; };
-struct Null {};
-struct FunCall {
-  Node *callee;
-  std::vector<Node *> args;
-};
-
-// operators
-struct IncDec {
-  bool prefix;
-  TokenType op;
-  Node *value;
-};
-struct BinOp   { TokenType op; Node *lhs; Node *rhs; };
-struct Unary   { TokenType op; Node *operand; };
-struct Ternary { Node *cond, *then_expr, *else_expr; };
-struct Assign  { TokenType op; Node *target, *value; };
-struct Deref   { Node *operand; };
-struct AddrOf  { Node *operand; };
+#define X(StName, ...) struct StName { __VA_ARGS__ };
+AST_NODES
+#undef X
 
 struct AutoVar {
   std::string_view name;
   std::optional<int64_t> size; // nullopt: single word, value: size of vector
   Location loc;
 };
-struct AutoDecl { std::vector<AutoVar> vars; };
+
+struct FunDef {
+  std::string_view name;
+  std::vector<Name> params;
+  Node *body;
+  Location loc;
+};
+
+struct VarDef {
+  std::string_view name;
+  bool is_vector = false;
+  std::optional<int64_t> size = std::nullopt /* v[] -> nullopt */;
+  std::vector<Node *> values;
+  Location loc;
+};
 
 struct Program {
   std::vector<FunDef> functions;
@@ -128,10 +126,10 @@ struct Program {
 };
 
 using NodeVariant = std::variant<
-  Number, String, Char, Name, BinOp, FunCall,
-  ExtrnDecl, IfStmt, Block, FunDef, Null, AutoDecl,
-  IncDec, Unary, Ternary, Assign, Deref, AddrOf, VarDef,
-  GotoStmt, ReturnStmt, WhileStmt, Label, SwitchStmt, CaseLabel
+  std::monostate
+  #define X(StName, ...) , StName
+  AST_NODES
+  #undef X
 >;
 
 struct Node : NodeVariant {
@@ -156,33 +154,9 @@ constexpr std::string_view to_string(Node *n)
 {
   std::string_view result;
   std::visit(overloaded{
-  [&](Number    ) {result="Number";},
-  [&](String    ) {result="String";},
-  [&](Char      ) {result="Char";},
-  [&](Name      ) {result="Name";},
-  [&](BinOp     ) {result="BinOp";},
-  [&](FunCall   ) {result="FunCall";},
-  [&](ExtrnDecl ) {result="ExtrnDecl";},
-  [&](IfStmt    ) {result="IfStmt";},
-  [&](Block     ) {result="Block";},
-  [&](FunDef    ) {result="FunDef";},
-  [&](Null      ) {result="Null";},
-  [&](Program   ) {result="Program";},
-  [&](IncDec    ) {result="IncDec";},
-  [&](Unary     ) {result="Unary";},
-  [&](Ternary   ) {result="Ternary";},
-  [&](Assign    ) {result="Assign";},
-  [&](Deref     ) {result="Deref";},
-  [&](AddrOf    ) {result="AddrOf";},
-  [&](VarDef    ) {result="VarDef";},
-  [&](GotoStmt  ) {result="GotoStmt";},
-  [&](ReturnStmt) {result="ReturnStmt";},
-  [&](WhileStmt ) {result="WhileStmt";},
-  [&](Label     ) {result="Label";},
-  [&](SwitchStmt) {result="SwitchStmt";},
-  [&](CaseLabel ) {result="CaseLabel";},
-  [&](AutoDecl  ) {result="AutoDecl";},
-  [&](AutoVar   ) {result="AutoVar";},
+#define X(StName, ...) [&](StName){ result = #StName; },
+AST_NODES
+#undef X
   }, *n);
   return result;
 }

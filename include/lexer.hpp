@@ -7,6 +7,8 @@ struct Location {
   size_t row = 0, col = 0;
 };
 
+SPECIALIZE_FORMATTER_FOR(Location, "Location{{.row={},.col={}}}", val.row, val.col);
+
 enum class TokenType {
   // Single character tokens
   Colon = ':', Eq = '=', LessThan = '<', GreaterThan = '>',

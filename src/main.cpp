@@ -16,19 +16,6 @@ constexpr flag::Table tbl{
   flag::Spec{"--emit-ir", "Emit intermediate representation of compiled source code"},
 };
 
-std::string to_string(Module &mod, Operand &operand)
-{
-  switch (operand.type) {
-  case OperandType::Reg:    return std::format("Reg({})", operand.imm);
-  case OperandType::Imm:    return std::format("Imm({})", operand.imm);
-  case OperandType::Global: return std::format("Global({})", operand.name);
-  case OperandType::Label:  return std::format("Label({})", operand.name);
-  case OperandType::Str:    return std::format("Str({})", mod.strings[operand.idx]);
-  case OperandType::Slot:   return std::format("Slot({})", operand.idx);
-  default: return "<unknown>";
-  }
-}
-
 int main(int argc, char **argv)
 {
   const char *program_name = *argv;
@@ -80,33 +67,8 @@ int main(int argc, char **argv)
     IR irg(f);
     Module module = irg.generate(program);
 
-    for (auto &[name, ctx] : module.functions) {
-      println("Function '{}':", name);
-      auto &block = ctx.blocks[0];
-
-      std::vector<std::string> parts;
-      std::string joined;
-
-      for (auto &instr : block.instrs) {
-        if (instr.dst) parts.push_back(to_string(module, *instr.dst));
-        if (instr.a)   parts.push_back(to_string(module, *instr.a));
-        if (instr.b)   parts.push_back(to_string(module, *instr.b));
-
-        for (auto &a : instr.args) parts.push_back(to_string(module, a));
-
-        for (size_t i = 0; i < parts.size(); i++) {
-          if (i) joined += ' ';
-          joined += parts[i];
-        }
-        println("    {}({})", to_string(instr.op), joined);
-        parts.clear();
-        joined.clear();
-      }
-    }
-
-    for (auto &str : module.strings) {
-      println("String: '{}'", str);
-    }
+    println("Intermediate representation of file '{}':", f.name);
+    println("{}", module.to_string());
 
 //     if (p.has("--emit-ir")) {
 //       println("Intermediate representation of '{}':", f.name);
@@ -118,11 +80,12 @@ int main(int argc, char **argv)
   }
 }
 
-static std::string join_params(const std::vector<Node *> &ps) {
+static std::string join_params(const std::vector<Name> &ps) {
   std::string out;
-  for (size_t i = 0; i < ps.size(); i++) {
-    if (i) out += ", ";
-    out += std::get<Name>(*ps[i]).name;
+  for (size_t i = 0; auto &[name, _] : ps) {
+    if (i != 0) out += ", ";
+    out += name;
+    i++;
   }
   return out;
 }
@@ -195,15 +158,6 @@ void dumper(const Node *n, int depth)
         println("");
       }
     },
-    [&](const VarDef &vd){
-      indent(depth + 1);
-      print("VarDef ");
-      if (vd.is_vector) {
-        if (vd.size) println("{}[{}]", vd.name, *vd.size);
-        else println("{}[]", vd.name);
-      } else println("{}", vd.name);
-      for (Node *v : vd.values) dumper(v, depth + 2);
-    },
     [&](const Ternary &t) {
       println("Ternary");
       dumper(t.cond, depth + 1);
@@ -263,9 +217,5 @@ void dumper(const Node *n, int depth)
     [&](const Number &n) { println("Number {}", n.value); },
     [&](const Char &c)   { println("Char 0x{:x}", c.value); },
     [&](const String &s) { println("String \"{}\"", s.value); },
-    [&](const FunDef &f) {
-      println("FunDef {}({})", f.name, join_params(f.params));
-      dumper(f.body, depth + 1);
-    },
   }, *n);
 }
