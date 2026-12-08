@@ -1,4 +1,5 @@
 #include "ir.hpp"
+#define DEBUG 0
 
 Module IR::generate(Program program)
 {
@@ -23,37 +24,78 @@ void IR::define_function(const FunDef &fn)
   }
   fctx.nparams = fn.params.size();
 
-  fctx.blocks.push_back({}); // root block
-  fctx.current_block = &fctx.blocks[0];
+  fctx.new_block("entry");
+  fctx.set_block(0);
 
   std::vector<Node *> stmts;
   if (auto it = std::get_if<Block>(fn.body)) {
     stmts = std::move(it->stmts);
   } else stmts = {fn.body};
-  for (Node *stmt : stmts) {
-    if (is_expr(stmt)) {
-      expr_operand(fctx, stmt);
-      continue;
-    }
-
-    std::visit(overloaded{
-      [&](const ExtrnDecl &ed){
-        fctx.scope.add_extrn(ed);
-      },
-      [&](const AutoDecl &ad){
-        fctx.scope.add_auto(ad, fctx.nslots, [this](Location loc, std::string_view name){
-          report_error(loc, "redefition of automatic variable '{}'", name);
-        });
-      },
-      [&](const Null &){},
-      [&](auto){
-        eprintln("add statement '{}' in function scope", to_string(stmt));
-        todo();
-      },
-    }, *stmt);
+  for (const Node *stmt : stmts) {
+    generate_stmt(fctx, stmt);
   }
 
   m_module.functions[fn.name] = fctx;
+}
+
+void IR::generate_stmt(Function &fn, const Node *stmt)
+{
+  if (is_expr(stmt)) {
+    expr_operand(fn, stmt);
+    return;
+  }
+
+  std::visit(overloaded{
+    [&](const Block &b){
+      for (const Node *n : b.stmts) generate_stmt(fn, n);
+    },
+    [&](const ExtrnDecl &ed){
+      fn.scope.add_extrn(ed);
+    },
+    [&](const AutoDecl &ad){
+      fn.scope.add_auto(ad, fn.nslots, [this](Location loc, std::string_view name){
+        report_error(loc, "redefition of automatic variable '{}'", name);
+      });
+    },
+    [&](const IfStmt &ifstmt){
+      generate_ifstmt(fn, ifstmt);
+    },
+    [&](const Null &){},
+    [&](auto){
+      eprintln("add statement '{}' in function scope", to_string(stmt));
+      todo();
+    },
+  }, *stmt);
+}
+
+void IR::generate_ifstmt(Function &fn, const IfStmt &ifstmt)
+{
+  size_t then_b = fn.new_block("if.then");
+  size_t else_b = ifstmt.else_body ? fn.new_block("if.else") : -1;
+  size_t end_b = fn.new_block("if.end");
+
+  auto cond = expr_operand(fn, ifstmt.cond);
+
+  emit(fn, {.op=Op::Br, .a=cond, .b=make_block(then_b),
+            .args={make_block(ifstmt.else_body ? else_b : end_b)}});
+
+  fn.set_block(then_b);
+  generate_stmt(fn, ifstmt.then_body);
+  emit_jmp_if_open(fn, end_b);
+
+  if (ifstmt.else_body) {
+    fn.set_block(else_b);
+    generate_stmt(fn, ifstmt.else_body);
+    emit_jmp_if_open(fn, end_b);
+  }
+
+  fn.set_block(end_b);
+}
+
+void IR::emit_jmp_if_open(Function &func, size_t bidx)
+{
+  if (!func.is_terminated())
+    emit(func, {.op=Op::Jmp, .a=make_block(bidx)});
 }
 
 void IR::declare_global(const VarDef &vd)
@@ -124,7 +166,7 @@ Operand IR::lvalue_operand(Function &fn, Node *n)
   return ret;
 }
 
-Operand IR::expr_operand(Function &fn, Node *n)
+Operand IR::expr_operand(Function &fn, const Node *n)
 {
   Operand r;
   std::visit(overloaded{
@@ -207,7 +249,7 @@ Operand IR::expr_operand(Function &fn, Node *n)
   return r;
 }
 
-Operand IR::const_operand(const Scope &scope, Node *n)
+Operand IR::const_operand(const Scope &scope, const Node *n)
 {
   if (auto *num = std::get_if<Number>(n)) return make_imm(num->value);
   if (auto *ch = std::get_if<Char>(n)) return make_imm(ch->value);
@@ -230,7 +272,7 @@ Operand IR::const_operand(const Scope &scope, Node *n)
 
 void IR::emit(Function &fn, const Instr &instr)
 {
-  fn.current_block->instrs.push_back(instr);
+  fn.cur().instrs.push_back(instr);
 }
 
 Operand IR::emit_binop(Function &fn, TokenType op, const Operand &lhs, const Operand &rhs)
@@ -280,19 +322,8 @@ void format_append(std::string &out, std::format_string<Args...> fmt, Args &&...
 std::string Module::to_string(size_t indentation)
 {
   std::string result;
-  int state = 0;
 
-  auto append_op = [&](const Operand &o){
-    if (state == 1 || state == 2) {
-      result += ", ";
-      state = 0;
-    } else if (state == 0) state = 1;
-    result += o.to_string();
-  };
-
-  auto indent = [&](){
-    for (size_t i = 0; i < indentation; i++) result += ' ';
-  };
+  auto indent = [&](){ result.append(indentation, ' '); };
 
   for (auto &[name, data] : globals) {
     format_append(result, "global {}", name);
@@ -315,32 +346,34 @@ std::string Module::to_string(size_t indentation)
 
   result += "\n";
   for (auto &[name, ctx] : functions) {
-#if 0 // DEBUG
+#if DEBUG
     for (auto &[name, sym] : ctx.scope.symbols) {
       println("{}: {}", name, sym);
     }
 #endif
 
     format_append(result, "fn {}({}):\n", name, ctx.nparams);
+    for (size_t i = 0; auto &block : ctx.blocks) {
+      format_append(result, "{}({}):\n", block.label, i);
+      for (auto &instr : block.instrs) {
+        indent();
+        result += ::to_string(instr.op);
+        result += '(';
 
-    auto &block = ctx.blocks[0];
+        size_t start = result.size();
+        auto append_op = [&](const Operand &o){
+          if (result.size() != start) result += ", ";
+          result += o.to_string();
+        };
 
-    for (auto &instr : block.instrs) {
-      state = 0;
+        if (instr.dst) append_op(*instr.dst);
+        if (instr.a)   append_op(*instr.a);
+        if (instr.b)   append_op(*instr.b);
+        for (auto &a : instr.args) append_op(a);
 
-      indent();
-      result += ::to_string(instr.op);
-      result += '(';
-
-      if (instr.dst) append_op(*instr.dst);
-      if (instr.a)   append_op(*instr.a);
-      if (instr.b)   append_op(*instr.b);
-
-      for (auto &a : instr.args) {
-        append_op(a);
+        result += ")\n";
       }
-
-      result += ")\n";
+      i++;
     }
   }
 

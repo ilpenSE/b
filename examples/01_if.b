@@ -3,7 +3,7 @@
 main()
 {
   extrn puts;
-  if (1) puts("true");
+  if (!1) puts("true");
   else puts("false");
 
   if (1) puts("if");

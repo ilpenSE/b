@@ -67,14 +67,11 @@ int main(int argc, char **argv)
     IR irg(f);
     Module module = irg.generate(program);
 
-    println("Intermediate representation of file '{}':", f.name);
-    println("{}", module.to_string());
-
-//     if (p.has("--emit-ir")) {
-//       println("Intermediate representation of '{}':", f.name);
-//       println("{}\n\n", ir);
-//       continue;
-//     }
+    if (p.has("--emit-ir")) {
+      println("Intermediate representation of file '{}':", f.name);
+      println("{}", module.to_string());
+      continue;
+    }
 
     // TODO: Codegen
   }

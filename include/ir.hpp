@@ -99,19 +99,27 @@ struct Scope {
 
 using Reg = int;
 
+#define OPERAND_TYPES \
+  X(Reg) \
+  X(Imm) \
+  X(Global) \
+  X(Slot) \
+  X(Str) \
+  X(Label) \
+  X(Block)
+
 enum class OperandType {
-  Reg, Imm, Global, Slot, Str, Label
+#define X(Enum) Enum,
+OPERAND_TYPES
+#undef X
 };
 
 constexpr std::string_view to_string(OperandType ot)
 {
   switch (ot) {
-  case OperandType::Reg: return "Reg";
-  case OperandType::Imm: return "Imm";
-  case OperandType::Global: return "Global";
-  case OperandType::Str: return "Str";
-  case OperandType::Slot: return "Slot";
-  case OperandType::Label: return "Label";
+#define X(Enum) case OperandType::Enum: return #Enum;
+OPERAND_TYPES
+#undef X
   default: return "<unknown>";
   }
 }
@@ -136,6 +144,7 @@ struct Operand {
     case OperandType::Global:
     case OperandType::Label:
       return std::format("{}", name);
+    case OperandType::Block:
     case OperandType::Str:
     case OperandType::Slot:
       return std::format("{}", idx);
@@ -150,11 +159,42 @@ struct GlobalData {
   std::vector<Operand> inits;
 };
 
+#define OPS \
+  X(None) \
+  X(Load) \
+  X(Store) \
+  X(Call) \
+  X(Ret) \
+  X(AddrOf) \
+  X(Add) \
+  X(Sub) \
+  X(Mult) \
+  X(Div) \
+  X(Mod) \
+  X(And) \
+  X(Or) \
+  X(Shl) \
+  X(Shr) \
+  X(Not) \
+  X(Neg) \
+  X(Jmp) \
+  X(Br) \
+
 enum class Op {
-  None = 0, Load, Store, Call, Ret, AddrOf,
-  Add, Sub, Mult, Div, Mod, And, Or, Shl, Shr,
-  Not, Neg,
+#define X(Enum) Enum,
+OPS
+#undef X
 };
+
+constexpr std::string_view to_string(Op op)
+{
+  switch (op) {
+#define X(Enum) case Op::Enum: return #Enum;
+OPS
+#undef X
+  default: return "<unknown>";
+  }
+}
 
 constexpr Op unary_op_of(TokenType tt)
 {
@@ -199,30 +239,6 @@ constexpr Op binop_of(TokenType tt)
   }
 }
 
-constexpr std::string_view to_string(Op op)
-{
-  switch (op) {
-  case Op::None: return "None";
-  case Op::Load: return "Load";
-  case Op::Store: return "Store";
-  case Op::Call: return "Call";
-  case Op::Ret: return "Ret";
-  case Op::AddrOf: return "AddrOf";
-  case Op::Add: return "Add";
-  case Op::Sub: return "Sub";
-  case Op::Mult: return "Mult";
-  case Op::Div: return "Div";
-  case Op::Mod: return "Mod";
-  case Op::And: return "And";
-  case Op::Or: return "Or";
-  case Op::Shl: return "Shl";
-  case Op::Shr: return "Shr";
-  case Op::Not: return "Not";
-  case Op::Neg: return "Neg";
-  default: return "<unknown>";
-  }
-}
-
 struct Instr {
   Op op;
   std::optional<Operand> dst, a, b;
@@ -241,7 +257,34 @@ struct Function {
   int nslots = 0; // auto + vector space
   int next_reg = 0;
 
-  BasicBlock *current_block = nullptr;
+  size_t current_block = 0; // blocks may reallocate, keep index instead of pointer
+
+  BasicBlock &cur() { return blocks[current_block]; }
+
+  // returns true if given block is terminated
+  // ends with terminator operand (jmp/ret/br)
+  bool is_terminated(size_t idx)
+  {
+    auto &instrs = blocks[idx].instrs;
+    if (instrs.empty()) return false;
+    switch (instrs.back().op) {
+    case Op::Jmp:
+    case Op::Br:
+    case Op::Ret:
+      return true;
+    default: return false;
+    }
+  }
+  bool is_terminated() { return is_terminated(current_block); }
+
+  void set_block(size_t idx)
+  { current_block = idx; }
+
+  size_t new_block(std::string_view name)
+  {
+    blocks.push_back({.label=name});
+    return blocks.size() - 1;
+  }
 };
 
 struct Module {
@@ -264,12 +307,16 @@ class IR {
 
   void declare_global(const VarDef &var);
   void define_function(const FunDef &func);
+  void generate_stmt(Function &fn, const Node *stmt);
+  void generate_ifstmt(Function &fn, const IfStmt &ifstmt);
 
   // Makers for operand
   Operand make_str(const std::string &str);
+  Operand make_block(int idx)
+  { return {.type=OperandType::Block, .idx=idx}; }
 
-  Operand const_operand(const Scope &scope, Node *n);
-  Operand expr_operand(Function &fn, Node *n);
+  Operand const_operand(const Scope &scope, const Node *n);
+  Operand expr_operand(Function &fn, const Node *n);
   Operand lvalue_operand(Function &fn, Node *n);
 
   Operand new_reg(Function &fn);
@@ -279,6 +326,7 @@ class IR {
   Operand emit_unary (Function &func, Op op, const Operand &s);
   Operand emit_load  (Function &func, const Operand &s);
   Operand emit_addrof(Function &func, const Operand &s);
+  void emit_jmp_if_open(Function &func, size_t bidx);
   Operand emit_func(Function &fn, const Operand &callee, std::vector<Operand> &&args);
 
   struct ReportErrorOpts {

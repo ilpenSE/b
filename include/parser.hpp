@@ -150,7 +150,7 @@ Node *node(T val, Location loc)
   return node;
 }
 
-constexpr std::string_view to_string(Node *n)
+constexpr std::string_view to_string(const Node *n)
 {
   std::string_view result;
   std::visit(overloaded{
