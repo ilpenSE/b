@@ -54,7 +54,7 @@ struct Scope {
   Symbols symbols;
 
   template <typename F> requires std::invocable<F, Location, std::string_view>
-  void add_extrn(const ExtrnDecl &ed, F on_collision) {
+  void add_extrn(const ast::ExtrnDecl &ed, F on_collision) {
     for (const auto &[name, loc] : ed.names) {
       if (symbols.contains(name)) {
         on_collision(loc, name);
@@ -64,12 +64,12 @@ struct Scope {
     }
   }
 
-  void add_extrn(const ExtrnDecl &ed) {
+  void add_extrn(const ast::ExtrnDecl &ed) {
     add_extrn(ed, [](Location, std::string_view){});
   }
 
   template <typename F> requires std::invocable<F, Location, std::string_view>
-  void add_auto(const AutoDecl &ad, int &nslots, F on_collision = {})
+  void add_auto(const ast::AutoDecl &ad, int &nslots, F on_collision = {})
   {
     for (const auto &[name, size, loc] : ad.vars) {
       if (symbols.contains(name)) {
@@ -84,7 +84,7 @@ struct Scope {
     }
   }
 
-  void add_auto(const ExtrnDecl &ed) {
+  void add_auto(const ast::ExtrnDecl &ed) {
     add_extrn(ed, [](Location, std::string_view){});
   }
 
@@ -275,6 +275,7 @@ struct BasicBlock {
 
 struct Function {
   std::vector<BasicBlock> blocks{};
+  std::unordered_map<std::string_view, size_t> labels;
   Scope scope{};
   int nparams = 0;
   int nslots = 0; // auto + vector space
@@ -323,23 +324,26 @@ class IR {
   const File &m_tu;
   Module m_module{};
   Scope m_global{};
+  size_t m_nerr = 0;
 
-  void generate_func(const FunDef &func);
-  void generate_global(const VarDef &var);
+  void generate_func(const ast::FunDef &func);
+  void generate_global(const ast::VarDef &var);
   // TODO: generate while auto and other statements...
 
-  void declare_global(const VarDef &var);
-  void define_function(const FunDef &func);
-  void generate_stmt(Function &fn, const Node *stmt);
-  void generate_ifstmt(Function &fn, const IfStmt &ifstmt);
-  void generate_whilestmt(Function &fn, const WhileStmt &whilestmt);
-  void generate_return(Function &fn, const ReturnStmt &retstmt);
-  void generate_ternary(Function &fn, const Ternary &t, Operand &out);
+  void declare_global(const ast::VarDef &var);
+  void define_function(const ast::FunDef &func);
+  void generate_stmt      (Function &fn, const ast::Node *stmt);
+  void generate_ifstmt    (Function &fn, const ast::IfStmt &ifstmt);
+  void generate_whilestmt (Function &fn, const ast::WhileStmt &whilestmt);
+  void generate_return    (Function &fn, const ast::ReturnStmt &retstmt);
+  void generate_ternary   (Function &fn, const ast::Ternary &t, Operand &out);
+  void generate_goto      (Function &fn, const ast::GotoStmt &gs, Location loc);
+  void generate_label     (Function &fn, const ast::Label &l, Location loc);
 
   template <typename ThenF, typename ElseF>
-  requires std::invocable<ThenF, const Node *> && std::invocable<ElseF, const Node *>
-  void generate_conditional(Function &fn, const Node *cond,
-                            const Node *then_case, const Node *else_case,
+  requires std::invocable<ThenF, const ast::Node *> && std::invocable<ElseF, const ast::Node *>
+  void generate_conditional(Function &fn, const ast::Node *cond,
+                            const ast::Node *then_case, const ast::Node *else_case,
                             ThenF on_then, ElseF on_else)
   {
     size_t then_b = fn.new_block("cond.then");
@@ -369,20 +373,22 @@ class IR {
   Operand make_block(int idx)
   { return {.type=OperandType::Block, .idx=idx}; }
 
-  Operand const_operand(const Scope &scope, const Node *n);
-  Operand expr_operand(Function &fn, const Node *n);
-  Operand lvalue_operand(Function &fn, Node *n);
+  Operand const_operand(const Scope &scope, const ast::Node *n);
+  Operand expr_operand(Function &fn, const ast::Node *n);
+  Operand lvalue_operand(Function &fn, ast::Node *n);
 
   Operand new_reg(Function &fn);
 
-  void emit(Function &fn, const Instr &instr);
-  Operand emit_binop (Function &func, TokenType op, const Operand &lhs, const Operand &rhs);
-  Operand emit_unary (Function &func, Op op, const Operand &s);
-  void emit_store(Function &fn, const Operand &dst, const Operand &src);
-  Operand emit_load  (Function &func, const Operand &s);
-  Operand emit_addrof(Function &func, const Operand &s);
-  void emit_jmp_if_open(Function &func, size_t bidx);
-  Operand emit_func(Function &fn, const Operand &callee, std::vector<Operand> &&args);
+  Operand emit_func        (Function &fn,   const Operand &callee, std::vector<Operand> &&args);
+  Operand emit_binop       (Function &func, TokenType op, const Operand &lhs, const Operand &rhs);
+  Operand emit_unary       (Function &func, Op op, const Operand &s);
+  Operand emit_load        (Function &func, const Operand &s);
+  Operand emit_addrof      (Function &func, const Operand &s);
+  void    emit             (Function &fn,   const Instr &instr);
+  void    emit_store       (Function &fn,   const Operand &dst, const Operand &src);
+  void    emit_jmp         (Function &func, size_t bidx);
+  void    emit_jmp_if_open (Function &func, size_t bidx);
+  void    emit_ret         (Function &func, const Operand &o);
 
   struct ReportErrorOpts {
     size_t off = 0, len = 1;
@@ -397,6 +403,7 @@ class IR {
     eprintln("{}:{}:{}: error: {}", m_tu.name, loc.row + 1, loc.col, msg);
     eprintln("{:5} | {}", loc.row + 1, l);
     eprintln("      | {}{}", std::string(loc.col + opts.off, ' '), std::string(std::max<size_t>(opts.len, 1), '^'));
+    m_nerr++;
   }
 
   template <typename... Args>
@@ -410,5 +417,6 @@ public:
     return Operand{.type=OperandType::Imm, .imm=val};
   }
 
-  Module generate(Program program);
+  auto error_count() { return m_nerr; }
+  Module generate(const ast::Program &program);
 };

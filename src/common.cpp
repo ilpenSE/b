@@ -1,5 +1,4 @@
 #include "common.hpp"
-#include <unordered_map>
 
 std::optional<File> read_entire_file(const char *file_name)
 {
@@ -19,4 +18,15 @@ std::optional<File> read_entire_file(const char *file_name)
   File ret = {.name=file_name, .content=std::move(buffer)};
   ret.index_lines();
   return ret;
+}
+
+size_t write_entire_file(const std::string &name, const std::string &content)
+{
+  FILE *f = fopen(name.c_str(), "wb");
+  if (!f) return 0;
+  defer { fclose(f); };
+
+  size_t w = fwrite(content.c_str(), 1, content.size(), f);
+  if (w < content.size() && ferror(f)) return 0;
+  return w;
 }

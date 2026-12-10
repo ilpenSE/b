@@ -67,6 +67,7 @@ constexpr int binop_prec(TokenType t)
   }
 }
 
+namespace ast {
 struct Node;
 struct AutoVar;
 
@@ -76,10 +77,9 @@ struct AutoVar;
   X(String, std::string value; ) \
   X(Name, std::string_view name; Location loc; ) \
   X(Block,      std::vector<Node *> stmts; ) \
-  X(IfStmt,     Node *cond, *then_body, *else_body; ) \
+  X(IfStmt,     Node *cond, *then_body, *else_body /*Nullable*/; ) \
   X(ExtrnDecl,  std::vector<Name> names; ) \
-  X(ReturnStmt, Node *ret_val; ) \
-  X(Null,       ) \
+  X(ReturnStmt, Node *ret_val /*Nullable*/; ) \
   X(FunCall,    Node *callee; std::vector<Node *> args; ) \
   X(BinOp,      TokenType op; Node *lhs; Node *rhs; ) \
   X(Unary,      TokenType op; Node *operand; ) \
@@ -89,12 +89,12 @@ struct AutoVar;
   X(AutoDecl,   std::vector<AutoVar> vars; ) \
   X(IncDec,     bool prefix; TokenType op; Node *value; ) \
   X(Ternary,    Node *cond, *then_expr, *else_expr; ) \
+  X(WhileStmt,  Node *cond; Node *body; ) \
   \
   X(GotoStmt,   Node *label; ) \
-  X(WhileStmt,  Node *cond; Node *body; ) \
+  X(Label,      std::string_view name; Node *body; ) \
   X(SwitchStmt, Node *cond, *body; ) \
   X(CaseLabel,  Node *value, *body; ) \
-  X(Label,      std::string_view name; Node *body; ) \
 
 #define X(StName, ...) struct StName { __VA_ARGS__ };
 AST_NODES
@@ -124,6 +124,11 @@ struct VarDef {
 struct Program {
   std::vector<FunDef> functions;
   std::vector<VarDef> globals;
+
+  Program() = default;
+  DISABLE_COPY(Program)
+  DEFAULT_MOVE(Program)
+  ~Program();
 };
 
 using NodeVariant = std::variant<
@@ -137,6 +142,11 @@ struct Node : NodeVariant {
   using variant::variant;
   using variant::operator=;
   Location loc;
+
+  Node() = default;
+  DISABLE_COPY(Node)
+  DEFAULT_MOVE(Node)
+  ~Node();
 };
 
 template <typename T>
@@ -150,7 +160,6 @@ Node *node(T val, Location loc)
   node->loc = loc;
   return node;
 }
-
 constexpr std::string_view to_string(const Node *n)
 {
   std::string_view result;
@@ -160,12 +169,6 @@ AST_NODES
 #undef X
   }, *n);
   return result;
-}
-
-template <typename... Ts>
-constexpr bool is_one_of(const Node &n)
-{
-  return (std::holds_alternative<Ts>(n) || ...);
 }
 
 constexpr bool is_lvalue(const Node *node)
@@ -185,6 +188,7 @@ constexpr bool is_expr(const Node *n)
            std::is_same_v<T, AddrOf> || std::is_same_v<T, FunCall>;
   }, *n);
 }
+} // namespace ast
 
 class Parser {
   Lexer &m_l;
@@ -233,34 +237,34 @@ class Parser {
   std::string escape_chars(Token lit);
   uint64_t pack_chars(std::string_view sv);
 
-  FunDef parse_func(std::string_view name, Location loc);
-  VarDef parse_global(std::string_view name, Location loc);
-  Node *parse_stmt();
+  ast::FunDef parse_func(std::string_view name, Location loc);
+  ast::VarDef parse_global(std::string_view name, Location loc);
+  ast::Node *parse_stmt();
 
-  Node *parse_atom();
-  Node *parse_const();
-  Node *parse_ival();
-  Node *parse_primary();
-  Node *parse_rvalue();
-  Node *parse_postfix();
-  Node *parse_ternary();
-  Node *parse_assignment();
-  Node *parse_unary();
-  Node *parse_binary(int min_prec);
+  ast::Node *parse_atom();
+  ast::Node *parse_const();
+  ast::Node *parse_ival();
+  ast::Node *parse_primary();
+  ast::Node *parse_rvalue();
+  ast::Node *parse_postfix();
+  ast::Node *parse_ternary();
+  ast::Node *parse_assignment();
+  ast::Node *parse_unary();
+  ast::Node *parse_binary(int min_prec);
 
-  Node *parse_label();
-  Node *parse_extrn();
-  Node *parse_ifstmt();
-  Node *parse_while();
-  Node *parse_goto();
-  Node *parse_return();
-  Node *parse_autodecl();
-  Node *parse_switch();
-  Node *parse_case();
+  ast::Node *parse_label();
+  ast::Node *parse_extrn();
+  ast::Node *parse_ifstmt();
+  ast::Node *parse_while();
+  ast::Node *parse_goto();
+  ast::Node *parse_return();
+  ast::Node *parse_autodecl();
+  ast::Node *parse_switch();
+  ast::Node *parse_case();
 public:
   Parser(Lexer &lexer, const File &f) : m_l(lexer), m_tu(f) { consume(); consume(); }
 
-  Program parse_program();
+  ast::Program parse_program();
 
   auto error_count() const { return m_nerr; }
 };

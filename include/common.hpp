@@ -41,6 +41,26 @@ struct std::formatter<Type> : std::formatter<std::string> { \
   { return std::format_to(ctx.out(), __VA_ARGS__); } \
 };
 
+template <typename... Ts>
+constexpr bool is_one_of(const auto &n) // abbreviated function template
+{
+  return (std::holds_alternative<Ts>(n) || ...);
+}
+
+template <typename... Args>
+void format_append(std::string &out, std::format_string<Args...> fmt, Args &&...args)
+{
+  std::format_to(std::back_inserter(out), fmt, std::forward<Args>(args)...);
+}
+
+#define DISABLE_COPY(Type) \
+  Type(const Type &) = delete; \
+  Type &operator=(const Type &) = delete;
+
+#define DEFAULT_MOVE(Type) \
+  Type(Type &&) = default; \
+  Type &operator=(Type &&) = default;
+
 struct File {
   std::string name;
   std::string content;
@@ -63,6 +83,7 @@ struct File {
 };
 
 extern std::optional<File> read_entire_file(const char *file_name);
+extern size_t write_entire_file(const std::string &name, const std::string &content);
 
 struct DeferHelper {
   template <typename F>

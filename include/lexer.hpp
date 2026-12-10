@@ -28,18 +28,61 @@ enum class TokenType {
   AndAssign, OrAssign
 };
 
-extern const char *to_cstr(TokenType tt);
+constexpr std::string_view to_string(TokenType tt)
+{
+  switch (tt) {
+  case TokenType::End: return "End";
+  case TokenType::Number: return "Number";
+  case TokenType::String: return "String";
+  case TokenType::Char: return "Char";
+  case TokenType::Ident: return "Ident";
+  case TokenType::OCurly: return "OCurly";
+  case TokenType::CCurly: return "CCurly";
+  case TokenType::OBracket: return "OBracket";
+  case TokenType::CBracket: return "CBracket";
+  case TokenType::GreaterThan: return "GreaterThan";
+  case TokenType::LessThan: return "LesserThan";
+  case TokenType::OParen: return "OParen";
+  case TokenType::CParen: return "CParen";
+  case TokenType::Semicolon: return "Semicolon";
+  case TokenType::Colon: return "Colon";
+  case TokenType::Eq: return "Eq";
+  case TokenType::Plus: return "Plus";
+  case TokenType::Minus: return "Minus";
+  case TokenType::Asterisk: return "Asterisk";
+  case TokenType::Slash: return "Slash";
+  case TokenType::Comma: return "Comma";
+  case TokenType::Ampersand: return "Ampersand";
+  case TokenType::Mod: return "Mod";
+  case TokenType::Pipe: return "Pipe";
+  case TokenType::Question: return "Question";
+  case TokenType::None: return "None";
+  case TokenType::ShlAssign: return "ShlAssign";
+  case TokenType::ShrAssign: return "ShrAssign";
+  case TokenType::EqEq: return "EqEq";
+  case TokenType::NotEq: return "NotEq";
+  case TokenType::LessEq: return "LessEq";
+  case TokenType::GreaterEq: return "GreaterEq";
+  case TokenType::Shl: return "Shl";
+  case TokenType::Shr: return "Shr";
+  case TokenType::Inc: return "Inc";
+  case TokenType::Dec: return "Dec";
+  case TokenType::PlusAssign: return "PlusAssign";
+  case TokenType::MinusAssign: return "MinusAssign";
+  case TokenType::MulAssign: return "MulAssign";
+  case TokenType::DivAssign: return "DivAssign";
+  case TokenType::ModAssign: return "ModAssign";
+  case TokenType::AndAssign: return "AndAssign";
+  case TokenType::OrAssign: return "OrAssign";
+  default: return "<invalid>";
+  }
+}
+
 extern std::string_view op_text(TokenType t);
 extern bool is_assign_op(TokenType t);
 extern bool is_constant(TokenType t);
 
-template <>
-struct std::formatter<TokenType> : std::formatter<std::string> {
-  auto format(TokenType tt, std::format_context& ctx) const
-  {
-    return std::formatter<std::string>::format(to_cstr(tt), ctx);
-  }
-};
+SPECIALIZE_SV_FORMATTER_FOR(TokenType);
 
 struct Token {
   TokenType type;
