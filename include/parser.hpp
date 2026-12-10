@@ -90,7 +90,6 @@ struct AutoVar;
   X(IncDec,     bool prefix; TokenType op; Node *value; ) \
   X(Ternary,    Node *cond, *then_expr, *else_expr; ) \
   X(WhileStmt,  Node *cond; Node *body; ) \
-  \
   X(GotoStmt,   Node *label; ) \
   X(Label,      std::string_view name; Node *body; ) \
   X(SwitchStmt, Node *cond, *body; ) \

@@ -60,6 +60,7 @@ int main(int argc, char **argv)
 
     ast::Program program = parser.parse_program();
     errcnt += parser.error_count();
+    if (errcnt != 0) continue;
 
     if (p.has("--dump-ast")) {
       std::string output_file = std::move(f.name);
@@ -76,6 +77,7 @@ int main(int argc, char **argv)
     IR irg(f);
     Module module = irg.generate(program);
     errcnt += irg.error_count();
+    if (errcnt != 0) continue;
 
     if (p.has("--emit-ir")) {
       std::string output_file = std::move(f.name);

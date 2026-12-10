@@ -36,6 +36,13 @@ void IR::define_function(const ast::FunDef &fn)
     generate_stmt(fctx, stmt);
   }
 
+  // validate gotos
+  for (auto &[name, info] : fctx.labels) {
+    if (info.used && !info.defined) {
+      report_error(info.loc, "undefined label: '{}'", name);
+    }
+  }
+
   // finish function, implicit return to all unfinished labels
   for (size_t i = 0; i < fctx.blocks.size(); i++) {
     if (!fctx.is_terminated(i)) fctx.blocks[i].instrs.push_back({.op=Op::Ret, .a=make_imm(0)});
@@ -64,7 +71,9 @@ void IR::generate_stmt(Function &fn, const ast::Node *stmt)
     [&](const ast::ReturnStmt &s) { generate_return(fn, s); },
     [&](const ast::WhileStmt &ws) { generate_whilestmt(fn, ws); },
     [&](const ast::GotoStmt &gs)  { generate_goto(fn, gs, stmt->loc); },
+    [&](const ast::SwitchStmt &is){ generate_switchstmt(fn, is); },
     [&](const ast::IfStmt &is)    { generate_ifstmt(fn, is); },
+    [&](const ast::CaseLabel &l)  { generate_caselabel(fn, l, stmt->loc); },
     [&](const ast::Label &l)      { generate_label(fn, l, stmt->loc); },
     [&](auto){
       eprintln("add statement '{}' in function scope", to_string(stmt));
@@ -75,32 +84,94 @@ void IR::generate_stmt(Function &fn, const ast::Node *stmt)
 
 void IR::generate_label(Function &fn, const ast::Label &l, Location loc)
 {
-  // FIXME
-  fn.new_block(l.name);
+  Label &info = fn.label_info(l.name);
+  if (info.defined) {
+    report_error(loc, "redefinition of label: '{}'", l.name);
+    return;
+  }
+  info.defined = true;
+
+  auto b = info.block;
+  emit_jmp_if_open(fn, b);
+  fn.set_block(b);
+  generate_stmt(fn, l.body);
 }
 
-void IR::generate_goto(Function &fn, const ast::GotoStmt &gs, Location loc)
+void IR::generate_goto(Function &fn, const ast::GotoStmt &s, Location loc)
 {
-  if (!std::holds_alternative<ast::Name>(*gs.label)) {
+  if (!std::holds_alternative<ast::Name>(*s.label)) {
     report_error(loc, "computed goto not supported");
     return;
   }
-  auto name = std::get<ast::Name>(*gs.label).name;
+  auto name = std::get<ast::Name>(*s.label).name;
+  Label &info = fn.label_info(name);
 
-  if (!fn.labels.contains(name)) {
-    report_error(loc, "undefined label: '{}'", name);
+  if (!info.used) {
+    info.used = true;
+    info.loc = loc;
+  }
+
+  emit_jmp(fn, info.block);
+  fn.set_block(fn.new_block("after.goto"));
+}
+
+void IR::generate_caselabel(Function &fn, const ast::CaseLabel &s, Location loc)
+{
+  if (fn.switches.empty()) {
+    report_error(loc, "case outside switch");
+    return;
+  }
+  auto &sc = fn.switches.back();
+
+  if (!is_one_of<ast::Number, ast::Char>(*s.value)) {
+    report_error(loc, "case expression should be constant");
+    return;
+  }
+  int64_t v = const_operand(fn.scope, s.value).imm;
+  if (sc.cases.contains(v)) {
+    report_error(loc, "duplicate case");
     return;
   }
 
-  emit_jmp(fn, fn.labels[name]);
-  fn.set_block(fn.new_block("after.goto"));
+  auto b = fn.new_block("case");
+  emit_jmp_if_open(fn, b);
+  fn.set_block(b);
+  sc.cases[v] = b;
+  generate_stmt(fn, s.body);
+}
+
+void IR::generate_switchstmt(Function &fn, const ast::SwitchStmt &s)
+{
+  Operand cond = expr_operand(fn, s.cond);
+
+  auto dispatch_b = fn.new_block("switch.dispatch");
+  auto body_b     = fn.new_block("switch.body");
+  auto end_b      = fn.new_block("switch.end");
+
+  emit_jmp(fn, dispatch_b);
+  fn.switches.push_back({.end_b=end_b});
+  fn.set_block(body_b);
+  generate_stmt(fn, s.body);
+  emit_jmp_if_open(fn, end_b);
+  Switch ctx = std::move(fn.switches.back());
+  fn.switches.pop_back();
+
+  fn.set_block(dispatch_b);
+  for (auto &[val, bidx] : ctx.cases) {
+    auto next = fn.new_block("switch.next");
+    auto c = emit_binop(fn, Op::Eq, cond, make_imm(val));
+    emit(fn, {.op=Op::Br, .a=c, .b=make_block(bidx), .args={make_block(next)}});
+    fn.set_block(next);
+  }
+
+  fn.set_block(end_b);
 }
 
 void IR::generate_whilestmt(Function &fn, const ast::WhileStmt &ws)
 {
-  size_t cond_b = fn.new_block("while.cond");
-  size_t body_b = fn.new_block("while.body");
-  size_t end_b = fn.new_block("while.end");
+  auto cond_b = fn.new_block("while.cond");
+  auto body_b = fn.new_block("while.body");
+  auto end_b = fn.new_block("while.end");
 
   emit_jmp_if_open(fn, cond_b);
   fn.set_block(cond_b);
@@ -146,13 +217,13 @@ void IR::generate_return(Function &fn, const ast::ReturnStmt &retstmt)
   fn.set_block(fn.new_block("unreachable"));
 }
 
-void IR::emit_jmp(Function &func, size_t bidx)
+void IR::emit_jmp(Function &func, BlockIdx bidx)
 { emit(func, {.op=Op::Jmp, .a=make_block(bidx)}); }
 
 void IR::emit_ret(Function &func, const Operand &o)
 { emit(func, {.op=Op::Ret, .a=o}); }
 
-void IR::emit_jmp_if_open(Function &func, size_t bidx)
+void IR::emit_jmp_if_open(Function &func, BlockIdx bidx)
 {
   if (!func.is_terminated()) emit_jmp(func, bidx);
 }
@@ -244,7 +315,9 @@ Operand IR::expr_operand(Function &fn, const ast::Node *n)
       r = emit_func(fn, callee, std::move(args));
     },
     [&](const ast::Ternary &t){
-      generate_ternary(fn, t, r);
+      Operand slot = {.type=OperandType::Slot, .idx=fn.nslots++};
+      generate_ternary(fn, t, slot);
+      r = emit_load(fn, slot);
     },
     [&](const ast::Unary &u){
       auto operand = expr_operand(fn, u.operand);
@@ -254,12 +327,12 @@ Operand IR::expr_operand(Function &fn, const ast::Node *n)
       auto lhs = expr_operand(fn, bo.lhs);
       auto rhs = expr_operand(fn, bo.rhs);
 
-      r = emit_binop(fn, bo.op, lhs, rhs);
+      r = emit_binop(fn, binop_of(bo.op), lhs, rhs);
     },
     [&](const ast::IncDec &id){
       auto loc = lvalue_operand(fn, id.value);
       Operand old = emit_load(fn, loc);
-      Operand neu = emit_binop(fn, id.op, old, make_imm(1));
+      Operand neu = emit_binop(fn, binop_of(id.op), old, make_imm(1));
       emit_store(fn, loc, neu);
       r = id.prefix ? neu : old;
     },
@@ -272,7 +345,7 @@ Operand IR::expr_operand(Function &fn, const ast::Node *n)
       } else {
         auto old = emit_load(fn, lhs);
         Operand rhs = expr_operand(fn, as.value);
-        val = emit_binop(fn, as.op, old, rhs);
+        val = emit_binop(fn, binop_of(as.op), old, rhs);
       }
 
       emit_store(fn, lhs, val);
@@ -344,10 +417,10 @@ void IR::emit(Function &fn, const Instr &instr)
   fn.cur().instrs.push_back(instr);
 }
 
-Operand IR::emit_binop(Function &fn, TokenType op, const Operand &lhs, const Operand &rhs)
+Operand IR::emit_binop(Function &fn, Op op, const Operand &lhs, const Operand &rhs)
 {
   Operand dst = new_reg(fn);
-  emit(fn, {.op=binop_of(op), .dst=dst, .a=lhs, .b=rhs});
+  emit(fn, {.op=op, .dst=dst, .a=lhs, .b=rhs});
   return dst;
 }
 

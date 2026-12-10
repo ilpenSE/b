@@ -272,22 +272,37 @@ struct BasicBlock {
   std::string_view label{};
   std::vector<Instr> instrs{};
 };
+using BlockIdx = size_t;
+
+struct Label {
+  BlockIdx block;
+  bool defined = false;
+  bool used = false;
+  Location loc{};
+};
+
+struct Switch {
+  std::unordered_map<int64_t /* value */, BlockIdx> cases;
+  BlockIdx end_b;
+};
 
 struct Function {
   std::vector<BasicBlock> blocks{};
-  std::unordered_map<std::string_view, size_t> labels;
+  std::unordered_map<std::string_view, Label> labels;
+  std::vector<Switch> switches;
+
   Scope scope{};
   int nparams = 0;
   int nslots = 0; // auto + vector space
   int next_reg = 0;
 
-  size_t current_block = 0; // blocks may reallocate, keep index instead of pointer
+  BlockIdx current_block = 0; // blocks may reallocate, keep index instead of pointer
 
   BasicBlock &cur() { return blocks[current_block]; }
 
   // returns true if given block is terminated
   // ends with terminator operand (jmp/ret/br)
-  bool is_terminated(size_t idx)
+  bool is_terminated(BlockIdx idx)
   {
     auto &instrs = blocks[idx].instrs;
     if (instrs.empty()) return false;
@@ -301,13 +316,20 @@ struct Function {
   }
   bool is_terminated() { return is_terminated(current_block); }
 
-  void set_block(size_t idx)
+  void set_block(BlockIdx idx)
   { current_block = idx; }
 
-  size_t new_block(std::string_view name)
+  BlockIdx new_block(std::string_view name)
   {
     blocks.push_back({.label=name});
     return blocks.size() - 1;
+  }
+
+  Label &label_info(std::string_view name)
+  {
+    auto [it, inserted] = labels.try_emplace(name);
+    if (inserted) it->second.block = new_block(name);
+    return it->second;
   }
 };
 
@@ -333,11 +355,13 @@ class IR {
   void declare_global(const ast::VarDef &var);
   void define_function(const ast::FunDef &func);
   void generate_stmt      (Function &fn, const ast::Node *stmt);
-  void generate_ifstmt    (Function &fn, const ast::IfStmt &ifstmt);
-  void generate_whilestmt (Function &fn, const ast::WhileStmt &whilestmt);
-  void generate_return    (Function &fn, const ast::ReturnStmt &retstmt);
+  void generate_ifstmt    (Function &fn, const ast::IfStmt &s);
+  void generate_whilestmt (Function &fn, const ast::WhileStmt &s);
+  void generate_switchstmt(Function &fn, const ast::SwitchStmt &s);
+  void generate_caselabel (Function &fn, const ast::CaseLabel &s, Location loc);
+  void generate_return    (Function &fn, const ast::ReturnStmt &s);
   void generate_ternary   (Function &fn, const ast::Ternary &t, Operand &out);
-  void generate_goto      (Function &fn, const ast::GotoStmt &gs, Location loc);
+  void generate_goto      (Function &fn, const ast::GotoStmt &s, Location loc);
   void generate_label     (Function &fn, const ast::Label &l, Location loc);
 
   template <typename ThenF, typename ElseF>
@@ -346,9 +370,9 @@ class IR {
                             const ast::Node *then_case, const ast::Node *else_case,
                             ThenF on_then, ElseF on_else)
   {
-    size_t then_b = fn.new_block("cond.then");
-    size_t else_b = else_case ? fn.new_block("cond.else") : -1;
-    size_t end_b = fn.new_block("cond.end");
+    auto then_b = fn.new_block("cond.then");
+    auto else_b = else_case ? fn.new_block("cond.else") : -1;
+    auto end_b = fn.new_block("cond.end");
 
     auto condition = expr_operand(fn, cond);
 
@@ -380,14 +404,14 @@ class IR {
   Operand new_reg(Function &fn);
 
   Operand emit_func        (Function &fn,   const Operand &callee, std::vector<Operand> &&args);
-  Operand emit_binop       (Function &func, TokenType op, const Operand &lhs, const Operand &rhs);
+  Operand emit_binop       (Function &func, Op op, const Operand &lhs, const Operand &rhs);
   Operand emit_unary       (Function &func, Op op, const Operand &s);
   Operand emit_load        (Function &func, const Operand &s);
   Operand emit_addrof      (Function &func, const Operand &s);
   void    emit             (Function &fn,   const Instr &instr);
   void    emit_store       (Function &fn,   const Operand &dst, const Operand &src);
-  void    emit_jmp         (Function &func, size_t bidx);
-  void    emit_jmp_if_open (Function &func, size_t bidx);
+  void    emit_jmp         (Function &func, BlockIdx bidx);
+  void    emit_jmp_if_open (Function &func, BlockIdx bidx);
   void    emit_ret         (Function &func, const Operand &o);
 
   struct ReportErrorOpts {

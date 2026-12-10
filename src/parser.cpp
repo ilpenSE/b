@@ -547,6 +547,7 @@ Node::~Node()
     delete s.else_expr;
   },
   [&](const WhileStmt  &s) { delete s.body; delete s.cond; },
+  [&](const GotoStmt &s) { delete s.label; },
   [&](const Label      &s) { delete s.body; },
   [&](const SwitchStmt &s) { delete s.body; delete s.cond; },
   [&](const CaseLabel  &s) { delete s.body; delete s.value; },
