@@ -1,12 +1,12 @@
 #include "ir.hpp"
 #define DEBUG 0
 
-Module IR::generate(const ast::Program &program)
+std::pair<Module, Scope> IR::generate(const ast::Program &program)
 {
   for (const ast::FunDef &fun : program.functions) define_function(fun);
   for (const ast::VarDef &var : program.globals)   declare_global(var);
 
-  return std::move(m_module);
+  return {std::move(m_module), std::move(m_global)};
 }
 
 void IR::define_function(const ast::FunDef &fn)

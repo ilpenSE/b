@@ -442,5 +442,5 @@ public:
   }
 
   auto error_count() { return m_nerr; }
-  Module generate(const ast::Program &program);
+  std::pair<Module, Scope> generate(const ast::Program &program);
 };

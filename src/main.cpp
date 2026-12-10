@@ -5,6 +5,7 @@
 #include "ir.hpp"
 #include <string_view>
 #include <vector>
+#include "codegen.hpp"
 
 void dump_ast(const ast::Program &program, std::string &out, int depth = 0);
 void dumper(const ast::Node *n, std::string &out, int depth);
@@ -14,7 +15,67 @@ constexpr flag::Table tbl{
   flag::Spec{"--dump-ast", "Dumps AST of each file"},
   flag::Spec{"--output", "Set output file", "-o", flag::Kind::Str},
   flag::Spec{"--emit-ir", "Emit intermediate representation of compiled source code"},
+  flag::Spec{"--target", "Specify target compiled to", "-t", flag::Kind::Str},
+  flag::Spec{"--list-targets", "List compilation targets"},
 };
+
+std::unordered_map<std::string_view, int /*dummy*/> targets = {
+  {"x86_64-fasm-linux", 1}, {"x86_64-fasm-windows", 2},
+};
+
+#ifdef __x86_64__
+
+#ifdef __linux__
+  #define DEFAULT_TARGET "x86_64-fasm-linux"
+#elif defined(_WIN32)
+  #define DEFAULT_TARGET "x86_64-fasm-windows"
+#elif defined(__APPLE__) && defined(__MACH__)
+  #error "MacOS not supported"
+#else
+  #error "Unsupported platform"
+#endif // __linux__
+
+#elif defined(__aarch64__) || defined(_M_ARM64)
+  #error "ARM64 not supported"
+#else
+  #error "Architecture not supported"
+#endif
+
+void list_targets(FILE *f = stdout)
+{
+  println(f, "Targets:");
+  for (const auto &[t, _] : targets) {
+    print(f, "    {}", t);
+    if (t == DEFAULT_TARGET) print(f, "(default)");
+    println(f, "");
+  }
+}
+
+#include <spawn.h>
+
+extern char **environ;
+
+template <typename... Args>
+bool call_cmd(const char *program, Args &&...args)
+{
+  std::vector<char *> argv;
+  argv.push_back(const_cast<char *>(program));
+  (argv.emplace_back(const_cast<char *>(std::forward<Args>(args))), ...);
+
+  print("Command: ");
+  for (size_t i = 0; char *a : argv) {
+    if (i != 0) print(" ");
+    print("{}", a);
+    i++;
+  }
+  println("");
+
+  argv.push_back(nullptr);
+
+  pid_t pid;
+  return posix_spawnp(&pid, program, nullptr, nullptr,
+                      argv.data(), environ) != 0;
+}
 
 int main(int argc, char **argv)
 {
@@ -35,6 +96,17 @@ int main(int argc, char **argv)
     return 0;
   }
 
+  if (p.has("--list-targets")) {
+    list_targets();
+    return 0;
+  }
+
+  auto target = p.get("--target", DEFAULT_TARGET);
+  if (!targets.contains(target)) {
+    list_targets(stderr);
+    panic("target not found: '{}'", target);
+  }
+
   for (int i = 1; i < argc; i++) {
     std::string_view arg = argv[i];
     if (*arg.data() != '-') {
@@ -49,6 +121,7 @@ int main(int argc, char **argv)
     panic("no input files");
   }
 
+  int ret = 0;
   for (const File &f : input_files) {
     size_t errcnt = 0;
     defer {
@@ -60,7 +133,7 @@ int main(int argc, char **argv)
 
     ast::Program program = parser.parse_program();
     errcnt += parser.error_count();
-    if (errcnt != 0) continue;
+    if (errcnt != 0) { ret = 1; continue; }
 
     if (p.has("--dump-ast")) {
       std::string output_file = std::move(f.name);
@@ -75,9 +148,9 @@ int main(int argc, char **argv)
     }
 
     IR irg(f);
-    Module module = irg.generate(program);
+    auto [module, gscope] = irg.generate(program);
     errcnt += irg.error_count();
-    if (errcnt != 0) continue;
+    if (errcnt != 0) { ret = 1; continue; }
 
     if (p.has("--emit-ir")) {
       std::string output_file = std::move(f.name);
@@ -89,10 +162,25 @@ int main(int argc, char **argv)
     }
 
     auto output_file = p.get("--output", "a.out");
-    println("output file: {}", output_file);
 
-    // TODO: Codegen
+    Codegen codegen(module, gscope);
+    auto assembly = codegen.generate();
+
+    auto s_file = f.name;
+    s_file += ".s";
+    if (!write_entire_file(s_file, assembly)) {
+      panic("could not write entire file: {}", s_file);
+    }
+
+    // fasm s_file
+    call_cmd("fasm", s_file.c_str());
+
+    auto o_file = f.name;
+    o_file += ".o";
+    call_cmd("gcc", o_file.c_str(), "-o", output_file.data());
   }
+
+  return ret;
 }
 
 static std::string join_params(const std::vector<ast::Name> &ps) {
