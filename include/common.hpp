@@ -5,6 +5,146 @@
 #include <cstdlib>
 #include <vector>
 #include <source_location>
+#include <span>
+
+namespace as {
+enum class Width : uint8_t { B8 = 0, B16, B32, B64, Count };
+enum class Class : uint8_t { Gpr = 0, Xmm, Count };
+
+struct Reg {
+  uint16_t id = 0;
+  Width width = Width::B64;
+  Class cls = Class::Gpr;
+  bool is_virtual = false; // for register allocations in future
+
+  constexpr Reg(uint16_t id, Width w, Class c, bool virt = false)
+  : id(id), width(w), cls(c), is_virtual(virt) {}
+
+  consteval Reg(const char *n) {
+    std::string_view name = n;
+    for (uint16_t i = 0; i < std::size(k_gpr); ++i) {
+      for (uint8_t w = 0; w < size_t(Width::Count); ++w) {
+        if (k_gpr[i][w] == name) {
+          id = i; width = Width(w); cls = Class::Gpr; return;
+        }
+      }
+    }
+    for (uint16_t i = 0; i < std::size(k_xmm); ++i) {
+      if (k_xmm[i] == name) {
+        id = i; cls = Class::Xmm; return;
+      }
+    }
+    throw "unknown register";
+  }
+
+  constexpr std::string_view name() const {
+    return cls == Class::Xmm ? k_xmm[id] : k_gpr[id][int(width)];
+  }
+
+  constexpr bool operator==(const Reg &) const = default;
+
+  static constexpr std::string_view k_xmm[] = {
+    "xmm0", "xmm1", "xmm2",  "xmm3",  "xmm4",  "xmm5",  "xmm6",  "xmm7",
+    "xmm8", "xmm9", "xmm10", "xmm11", "xmm12", "xmm13", "xmm14", "xmm15",
+  };
+
+  static constexpr std::string_view k_gpr[][size_t(Width::Count)] = {
+    {"al", "ax", "eax", "rax"}, {"cl", "cx", "ecx", "rcx"},
+    {"dl", "dx", "edx", "rdx"}, {"bl", "bx", "ebx", "rbx"},
+    {"spl", "sp", "esp", "rsp"}, {"bpl", "bp", "ebp", "rbp"},
+    {"sil", "si", "esi", "rsi"}, {"dil", "di", "edi", "rdi"},
+    {"r8b", "r8w", "r8d", "r8"}, {"r9b", "r9w", "r9d", "r9"},
+    {"r10b", "r10w", "r10d", "r10"}, {"r11b", "r11w", "r11d", "r11"},
+    {"r12b", "r12w", "r12d", "r12"}, {"r13b", "r13w", "r13d", "r13"},
+    {"r14b", "r14w", "r14d", "r14"}, {"r15b", "r15w", "r15d", "r15"},
+  };
+};
+
+struct Imm { int64_t value; };
+
+struct Sym {
+  std::string_view name;
+  int64_t off;
+};
+
+struct Mem {
+  std::optional<Reg> base;
+  std::optional<Reg> index;
+  uint8_t scale = 1;
+  int32_t disp = 0;
+  std::optional<Sym> sym;
+  Width width;
+};
+
+using Operand = std::variant<Reg, Imm, Mem, Sym>;
+
+} // namespace as
+
+enum class Arch {
+  X86_64, AARCH64, Count
+};
+
+enum class Assembler {
+  Fasm, Count
+};
+
+enum class Os {
+  Linux = 0, Windows, Darwin /*Not Supported for now*/,
+};
+
+struct ABI {
+  std::span<const as::Reg> int_args;
+  std::span<const as::Reg> float_args;
+  std::span<const as::Reg> callee_saved;
+  as::Reg ret; // Return value
+  size_t shadow_space;
+  size_t alignment; // Stack Alignment
+};
+
+struct Target {
+  Os os;
+  ABI abi;
+  std::string_view sym_prefix{}; // Darwin: '_'
+};
+
+constexpr as::Reg sysv_int_args[] = {"rdi", "rsi", "rdx", "rcx", "r8", "r9"};
+constexpr as::Reg sysv_callee_saved[] = {"rbx", "rsp", "rbp", "r12", "r13", "r14", "r15"};
+
+constexpr ABI systemv_x86_64_abi = {
+  .int_args = sysv_int_args,
+  .callee_saved = sysv_callee_saved,
+  .ret = "rax",
+  .shadow_space = 0,
+  .alignment = 16,
+};
+
+constexpr Target systemv_x86_64_target = {
+  .os = Os::Linux,
+  .abi = systemv_x86_64_abi,
+};
+
+constexpr as::Reg win64_int_args[] = { "rcx", "rdx", "r8", "r9"};
+constexpr as::Reg win64_callee_saved[] = {"rbx", "rbp", "rdi", "rsi", "rsp", "r12",
+                                          "r13", "r14", "r15", "xmm6", "xmm7", "xmm8",
+                                          "xmm9", "xmm10", "xmm11", "xmm12", "xmm13",
+                                          "xmm14", "xmm15"};
+
+constexpr ABI win64_x86_64_abi = {
+  .int_args = win64_int_args,
+  .callee_saved = win64_callee_saved,
+  .ret = "rax",
+  .shadow_space = 32,
+  .alignment = 16,
+};
+
+constexpr Target win64_x86_64_target = {
+  .os = Os::Windows,
+  .abi = win64_x86_64_abi,
+};
+
+enum class Section {
+  Code, Data, Rodata, Bss,
+};
 
 // simple wrapper for std::visit because STL doesnt provide useful shit
 template<class... Ts> struct overloaded : Ts... {

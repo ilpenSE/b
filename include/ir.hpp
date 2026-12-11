@@ -262,6 +262,8 @@ constexpr Op binop_of(TokenType tt)
   }
 }
 
+struct Load { Operand dst, src; };
+
 struct Instr {
   Op op;
   std::optional<Operand> dst, a, b;

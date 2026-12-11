@@ -6,6 +6,15 @@
 #include <string_view>
 #include <vector>
 #include "codegen.hpp"
+#include "x86_64.hpp"
+#include <memory>
+#include <ranges>
+
+// POSIX
+#include <spawn.h>
+#include <sys/wait.h>
+
+extern char **environ;
 
 void dump_ast(const ast::Program &program, std::string &out, int depth = 0);
 void dumper(const ast::Node *n, std::string &out, int depth);
@@ -19,9 +28,63 @@ constexpr flag::Table tbl{
   flag::Spec{"--list-targets", "List compilation targets"},
 };
 
-std::unordered_map<std::string_view, int /*dummy*/> targets = {
-  {"x86_64-fasm-linux", 1}, {"x86_64-fasm-windows", 2},
+std::vector<std::string_view> targets = {
+  "x86_64-fasm-linux", "x86_64-fasm-windows",
 };
+
+std::unique_ptr<Codegen> make_codegen(std::string_view target, const Module &mod, const Scope &s)
+{
+  Arch arch;
+  std::unique_ptr<AsmDialect> dialect;
+  const Target *t = nullptr;
+
+  for (size_t i = 0; i < 3; i++) {
+    auto pos = target.find('-');
+    auto chopped = target.substr(0, pos);
+    target.remove_prefix(pos);
+
+    switch (i) {
+    case 0: {
+      if (chopped == "x86_64") arch = Arch::X86_64;
+      else return nullptr;
+    } break;
+    case 1: {
+      if (chopped == "fasm") dialect = std::make_unique<FasmDialect>();
+      else return nullptr;
+    } break;
+    case 2: {
+      if (chopped == "linux") dialect->os = Os::Linux;
+      else if (chopped == "windows") dialect->os = Os::Windows;
+      else return nullptr;
+    } break;
+    default: return nullptr;
+    }
+  }
+
+  switch (arch) {
+  case Arch::X86_64: {
+    switch (dialect->os) {
+    case Os::Linux: t = &systemv_x86_64_target; break;
+    case Os::Windows: t = &win64_x86_64_target; break;
+    case Os::Darwin: todo("macos support"); break;
+    }
+    return std::make_unique<X86_64Codegen>(mod, s, *t, std::move(dialect));
+  };
+  case Arch::AARCH64: todo("aarch64 support"); break;
+  case Arch::Count: break;
+  }
+
+  return nullptr;
+}
+
+std::optional<size_t> find_target(std::string_view target)
+{
+  for (size_t i = 0; const auto &t : targets) {
+    if (t == target) return i;
+    i++;
+  }
+  return std::nullopt;
+}
 
 #ifdef __x86_64__
 
@@ -44,16 +107,12 @@ std::unordered_map<std::string_view, int /*dummy*/> targets = {
 void list_targets(FILE *f = stdout)
 {
   println(f, "Targets:");
-  for (const auto &[t, _] : targets) {
+  for (const auto &t : targets) {
     print(f, "    {}", t);
     if (t == DEFAULT_TARGET) print(f, "(default)");
     println(f, "");
   }
 }
-
-#include <spawn.h>
-
-extern char **environ;
 
 template <typename... Args>
 bool call_cmd(const char *program, Args &&...args)
@@ -73,8 +132,12 @@ bool call_cmd(const char *program, Args &&...args)
   argv.push_back(nullptr);
 
   pid_t pid;
-  return posix_spawnp(&pid, program, nullptr, nullptr,
-                      argv.data(), environ) != 0;
+  if (posix_spawnp(&pid, program, nullptr, nullptr, argv.data(), environ) != 0) return false;
+
+  int wstatus = 0;
+  waitpid(pid, &wstatus, 0);
+  if (WIFEXITED(wstatus)) return true;
+  return false;
 }
 
 int main(int argc, char **argv)
@@ -102,7 +165,7 @@ int main(int argc, char **argv)
   }
 
   auto target = p.get("--target", DEFAULT_TARGET);
-  if (!targets.contains(target)) {
+  if (!find_target(target)) {
     list_targets(stderr);
     panic("target not found: '{}'", target);
   }
@@ -163,8 +226,8 @@ int main(int argc, char **argv)
 
     auto output_file = p.get("--output", "a.out");
 
-    Codegen codegen(module, gscope);
-    auto assembly = codegen.generate();
+    auto cg = make_codegen(target, module, gscope);
+    auto assembly = cg->generate();
 
     auto s_file = f.name;
     s_file += ".s";
@@ -173,11 +236,11 @@ int main(int argc, char **argv)
     }
 
     // fasm s_file
-    call_cmd("fasm", s_file.c_str());
+    if (!call_cmd("fasm", s_file.c_str())) { ret = 1; continue; }
 
     auto o_file = f.name;
     o_file += ".o";
-    call_cmd("gcc", o_file.c_str(), "-o", output_file.data());
+    if (!call_cmd("gcc", o_file.c_str(), "-o", output_file.data())) ret = 1;
   }
 
   return ret;

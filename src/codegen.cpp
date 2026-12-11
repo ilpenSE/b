@@ -1,93 +1,41 @@
 #include "codegen.hpp"
 
-void Codegen::generate_header()
+void Codegen::emit_instr(const Function &fn, const Instr &instr)
 {
-  m_asm += "format ELF64\n";
-  for (const auto &[name, _] : m_ir.functions) {
-    format_append(m_asm, "public {}\n", name);
+  switch (instr.op) {
+#define X(Enum) case Op::Enum: gen_##Enum(fn, instr); break;
+    OPS
+#undef X
   }
-  m_asm += "\n";
-}
-
-void Codegen::generate_code()
-{
-  m_asm += "section '.text' executable\n";
-  for (const auto &[name, fn] : m_ir.functions) {
-    generate_func(name, fn);
-  }
-  m_asm += "\n";
-}
-
-void Codegen::generate_func(std::string_view name, const Function &fn)
-{
-  m_asm += name;
-  m_asm += ":\n";
-
-  for (const auto &[_, instrs] : fn.blocks) {
-    for (const auto &instr : instrs) {
-      indent();
-
-      switch (instr.op) {
-      case Op::Call: {
-        for (size_t i = 0; const auto &arg : instr.args) {
-          auto a = call_reg(i);
-          if (!a) todo("allocate args on stack");
-
-          switch (arg.type) {
-          case OperandType::Imm: generate_mov(*a, arg.imm); break;
-          case OperandType::Str: generate_lea(*a, {std::format("str{}", arg.idx)}); break;
-          default: break;
-          }
-        }
-        if (instr.args.size() > 0) indent();
-        append("call {}", instr.dst->name);
-      } break;
-      case Op::Ret: {
-        generate_mov(Register("rax"), instr.a->imm);
-        indent();
-        m_asm += "ret";
-      } break;
-      default: break;
-      }
-      m_asm += "\n";
-    }
-  }
-}
-
-void Codegen::generate_data()
-{
-  todo();
-}
-
-void Codegen::generate_rodata()
-{
-  append("section '.rodata'\n");
-
-  for (size_t i = 0; const auto &str : m_ir.strings) {
-    indent();
-    append("str{} db \"{}\", 0", i, str);
-    i++;
-  }
-  m_asm += "\n";
 }
 
 std::string Codegen::generate()
 {
-  generate_header();
+  m_dialect->header();
 
-  for (const auto &[_, fn] : m_ir.functions) {
-    for (const auto &[name, sym] : fn.scope.symbols) {
-      switch (sym.type) {
-      case SymbolType::Extrn: {
-        append("extrn '{0}' as _{0}\n", name);
-        append("{0} = PLT _{0}\n", name);
-      } break;
-      default: break;
+  m_dialect->section(Section::Code);
+  for (const auto &[name, fn] : m_ir.functions) {
+    m_dialect->global(name);
+    m_dialect->label(name);
+
+    gen_func_prolog(name);
+    for (const auto &b : fn.blocks) {
+      m_dialect->label(b.label);
+      for (const auto &instr : b.instrs) {
+        indent();
+        emit_instr(fn, instr);
       }
     }
+    gen_func_epilog(name);
   }
 
-  generate_code();
-  generate_rodata();
+  m_dialect->section(Section::Rodata);
+  for (size_t i = 0; const auto &str : m_ir.strings) {
+    m_dialect->label(std::format("str{}", i));
+    // m_dialect->data_bytes();
+    i++;
+  }
+
+  m_dialect->footer();
   return std::move(m_asm);
 }

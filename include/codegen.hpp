@@ -1,74 +1,39 @@
 #pragma once
 #include <string_view>
-#include <unordered_map>
+#include "common.hpp"
 #include "ir.hpp"
-
-extern std::unordered_map<std::string_view, int> targets;
+#include "asm_dialect.hpp"
+#include <memory>
 
 class Codegen {
 public:
-  Codegen(const Module &mod, const Scope &scope) : m_ir(mod), m_global(scope) {}
-
+  virtual ~Codegen() = default;
   std::string generate();
 
-  using Register = std::string_view;
-  using Imm = int64_t;
+protected:
+  Codegen(const Module &mod, const Scope &scope, const Target &t, std::unique_ptr<AsmDialect> dialect) :
+    m_asm({}), m_ir(mod), m_global(scope), m_target(t), m_dialect(std::move(dialect))
+  {
+    m_dialect->out = &m_asm;
+  }
 
-  struct Memory {
-    Register reg;
-    int64_t off = 0;
-
-    std::string to_string()
-    {
-      // base + index * scale + displacement
-      if (off == 0) return std::format("[{}]", reg);
-      return std::format("[{}-{}]", reg, off);
-    }
-  };
-private:
+  std::string m_asm;
   const Module &m_ir;
   const Scope &m_global;
-  std::string m_asm{};
+  const Target &m_target;
+  std::unique_ptr<AsmDialect> m_dialect;
+
+  virtual void gen_func_prolog(std::string_view name) = 0;
+  virtual void gen_func_epilog(std::string_view name) = 0;
+  void emit_instr(const Function &fn, const Instr &instr);
+
+#define X(Enum) virtual void gen_##Enum(const Function &fn, const Instr &instr) = 0;
+OPS
+#undef X
 
   void indent() { m_asm.append(4, ' '); }
 
-  constexpr std::optional<Register> call_reg(size_t n)
-  {
-    constexpr std::string_view tabl[] = {
-      "rdi", "rsi", "rdx", "rcx", "r8", "r9",
-    };
-    if (n < sizeof(tabl)/sizeof(*tabl)) return tabl[n];
-    return std::nullopt; // args on stack
-  }
-
   template <typename... Args>
   void append(std::format_string<Args...> fmt, Args &&...args)
-  {
-    format_append(m_asm, fmt, std::forward<Args>(args)...);
-  }
-
-  void generate_lea(Register dst, Memory src)
-  { append("lea {}, {}\n", dst, src.to_string()); }
-
-  template <typename Dst, typename Src>
-  requires (std::same_as<Dst, Register> || std::same_as<Dst, Memory>) &&
-            (std::same_as<Src, Register> || std::same_as<Src, Imm>)
-  void generate_mov(Dst dst, Src src)
-  {
-    append("mov ");
-
-    if constexpr (std::is_same_v<Dst, Register>) {
-      append("{}", dst);
-    } else {
-      m_asm += src.to_string();
-    }
-
-    append(", {}\n", src);
-  }
-
-  void generate_header();
-  void generate_code();
-  void generate_func(std::string_view name, const Function &fn);
-  void generate_data();
-  void generate_rodata();
+  { format_append(m_asm, fmt, std::forward<Args>(args)...); }
 };
