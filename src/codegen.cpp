@@ -1,14 +1,5 @@
 #include "codegen.hpp"
 
-void Codegen::emit_instr(const Function &fn, const Instr &instr)
-{
-  switch (instr.op) {
-#define X(Enum) case Op::Enum: gen_##Enum(fn, instr); break;
-    OPS
-#undef X
-  }
-}
-
 std::string Codegen::generate()
 {
   m_dialect->header();
@@ -20,10 +11,11 @@ std::string Codegen::generate()
 
     gen_func_prolog(name);
     for (const auto &b : fn.blocks) {
+      m_asm += ".L";
       m_dialect->label(b.label);
-      for (const auto &instr : b.instrs) {
+      for (const auto &op : b.ops) {
         indent();
-        emit_instr(fn, instr);
+        emit_op(fn, op);
       }
     }
     gen_func_epilog(name);

@@ -1,7 +1,7 @@
 #include "ir.hpp"
 #define DEBUG 0
 
-std::pair<Module, Scope> IR::generate(const ast::Program &program)
+std::pair<ir::Module, ir::Scope> IR::generate(const ast::Program &program)
 {
   for (const ast::FunDef &fun : program.functions) define_function(fun);
   for (const ast::VarDef &var : program.globals)   declare_global(var);
@@ -11,7 +11,7 @@ std::pair<Module, Scope> IR::generate(const ast::Program &program)
 
 void IR::define_function(const ast::FunDef &fn)
 {
-  Function fctx;
+  ir::Function fctx;
   fctx.scope.parent = &m_global;
 
   for (auto &[name, loc] : fn.params) {
@@ -20,7 +20,7 @@ void IR::define_function(const ast::FunDef &fn)
       report_error(loc, "duplicate parameter: '{}'", name);
       continue;
     }
-    fctx.scope.symbols[name] = {.type=SymbolType::Param, .loc=loc, .slot=slot};
+    fctx.scope.symbols[name] = {.type=ir::SymbolType::Param, .loc=loc, .slot=slot};
   }
   fctx.nparams = fn.params.size();
 
@@ -45,13 +45,13 @@ void IR::define_function(const ast::FunDef &fn)
 
   // finish function, implicit return to all unfinished labels
   for (size_t i = 0; i < fctx.blocks.size(); i++) {
-    if (!fctx.is_terminated(i)) fctx.blocks[i].instrs.push_back({.op=Op::Ret, .a=make_imm(0)});
+    if (!fctx.is_terminated(i)) fctx.blocks[i].ops.push_back(ir::Ret{make_imm(0)});
   }
 
-  m_module.functions[fn.name] = fctx;
+  m_module.functions[fn.name] = std::move(fctx);
 }
 
-void IR::generate_stmt(Function &fn, const ast::Node *stmt)
+void IR::generate_stmt(ir::Function &fn, const ast::Node *stmt)
 {
   if (!stmt) return;
 
@@ -82,9 +82,9 @@ void IR::generate_stmt(Function &fn, const ast::Node *stmt)
   }, *stmt);
 }
 
-void IR::generate_label(Function &fn, const ast::Label &l, Location loc)
+void IR::generate_label(ir::Function &fn, const ast::Label &l, Location loc)
 {
-  Label &info = fn.label_info(l.name);
+  ir::Label &info = fn.label_info(l.name);
   if (info.defined) {
     report_error(loc, "redefinition of label: '{}'", l.name);
     return;
@@ -97,14 +97,14 @@ void IR::generate_label(Function &fn, const ast::Label &l, Location loc)
   generate_stmt(fn, l.body);
 }
 
-void IR::generate_goto(Function &fn, const ast::GotoStmt &s, Location loc)
+void IR::generate_goto(ir::Function &fn, const ast::GotoStmt &s, Location loc)
 {
   if (!std::holds_alternative<ast::Name>(*s.label)) {
     report_error(loc, "computed goto not supported");
     return;
   }
   auto name = std::get<ast::Name>(*s.label).name;
-  Label &info = fn.label_info(name);
+  ir::Label &info = fn.label_info(name);
 
   if (!info.used) {
     info.used = true;
@@ -115,7 +115,7 @@ void IR::generate_goto(Function &fn, const ast::GotoStmt &s, Location loc)
   fn.set_block(fn.new_block("after.goto"));
 }
 
-void IR::generate_caselabel(Function &fn, const ast::CaseLabel &s, Location loc)
+void IR::generate_caselabel(ir::Function &fn, const ast::CaseLabel &s, Location loc)
 {
   if (fn.switches.empty()) {
     report_error(loc, "case outside switch");
@@ -140,9 +140,9 @@ void IR::generate_caselabel(Function &fn, const ast::CaseLabel &s, Location loc)
   generate_stmt(fn, s.body);
 }
 
-void IR::generate_switchstmt(Function &fn, const ast::SwitchStmt &s)
+void IR::generate_switchstmt(ir::Function &fn, const ast::SwitchStmt &s)
 {
-  Operand cond = expr_operand(fn, s.cond);
+  ir::Operand cond = expr_operand(fn, s.cond);
 
   auto dispatch_b = fn.new_block("switch.dispatch");
   auto body_b     = fn.new_block("switch.body");
@@ -153,21 +153,21 @@ void IR::generate_switchstmt(Function &fn, const ast::SwitchStmt &s)
   fn.set_block(body_b);
   generate_stmt(fn, s.body);
   emit_jmp_if_open(fn, end_b);
-  Switch ctx = std::move(fn.switches.back());
+  ir::Switch ctx = std::move(fn.switches.back());
   fn.switches.pop_back();
 
   fn.set_block(dispatch_b);
   for (auto &[val, bidx] : ctx.cases) {
     auto next = fn.new_block("switch.next");
-    auto c = emit_binop(fn, Op::Eq, cond, make_imm(val));
-    emit(fn, {.op=Op::Br, .a=c, .b=make_block(bidx), .args={make_block(next)}});
+    auto c = emit_binop(fn, ir::BinOp::Eq, cond, make_imm(val));
+    emit_br(fn, c, bidx, next);
     fn.set_block(next);
   }
 
   fn.set_block(end_b);
 }
 
-void IR::generate_whilestmt(Function &fn, const ast::WhileStmt &ws)
+void IR::generate_whilestmt(ir::Function &fn, const ast::WhileStmt &ws)
 {
   auto cond_b = fn.new_block("while.cond");
   auto body_b = fn.new_block("while.body");
@@ -178,8 +178,7 @@ void IR::generate_whilestmt(Function &fn, const ast::WhileStmt &ws)
 
   auto condition = expr_operand(fn, ws.cond);
 
-  emit(fn, {.op=Op::Br, .a=condition, .b=make_block(body_b),
-            .args={make_block(end_b)}});
+  emit_br(fn, condition, body_b, end_b);
 
   fn.set_block(body_b);
   generate_stmt(fn, ws.body);
@@ -188,7 +187,7 @@ void IR::generate_whilestmt(Function &fn, const ast::WhileStmt &ws)
   fn.set_block(end_b);
 }
 
-void IR::generate_ifstmt(Function &fn, const ast::IfStmt &s)
+void IR::generate_ifstmt(ir::Function &fn, const ast::IfStmt &s)
 {
   generate_conditional(fn, s.cond, s.then_body, s.else_body,
                        [&](const ast::Node *n){
@@ -199,7 +198,7 @@ void IR::generate_ifstmt(Function &fn, const ast::IfStmt &s)
                        });
 }
 
-void IR::generate_ternary(Function &fn, const ast::Ternary &t, Operand &out)
+void IR::generate_ternary(ir::Function &fn, const ast::Ternary &t, ir::Operand &out)
 {
   generate_conditional(fn, t.cond, t.then_expr, t.else_expr,
                        [&](const ast::Node *n){
@@ -210,22 +209,11 @@ void IR::generate_ternary(Function &fn, const ast::Ternary &t, Operand &out)
                        });
 }
 
-void IR::generate_return(Function &fn, const ast::ReturnStmt &retstmt)
+void IR::generate_return(ir::Function &fn, const ast::ReturnStmt &retstmt)
 {
   auto operand = retstmt.ret_val ? expr_operand(fn, retstmt.ret_val) : make_imm(0);
   emit_ret(fn, operand);
   fn.set_block(fn.new_block("unreachable"));
-}
-
-void IR::emit_jmp(Function &func, BlockIdx bidx)
-{ emit(func, {.op=Op::Jmp, .a=make_block(bidx)}); }
-
-void IR::emit_ret(Function &func, const Operand &o)
-{ emit(func, {.op=Op::Ret, .a=o}); }
-
-void IR::emit_jmp_if_open(Function &func, BlockIdx bidx)
-{
-  if (!func.is_terminated()) emit_jmp(func, bidx);
 }
 
 void IR::declare_global(const ast::VarDef &vd)
@@ -235,7 +223,7 @@ void IR::declare_global(const ast::VarDef &vd)
     return;
   }
 
-  GlobalData data;
+  ir::GlobalData data;
   data.is_vector = vd.is_vector;
 
   for (ast::Node *n : vd.values)
@@ -255,9 +243,9 @@ void IR::declare_global(const ast::VarDef &vd)
   m_module.globals[vd.name] = data;
 }
 
-Operand IR::lvalue_operand(Function &fn, ast::Node *n)
+ir::Operand IR::lvalue_operand(ir::Function &fn, ast::Node *n)
 {
-  Operand ret = make_imm(0);
+  ir::Operand ret = make_imm(0);
   std::visit(overloaded{
     [&](ast::Name id){
       auto s = fn.scope.lookup(id.name);
@@ -267,20 +255,20 @@ Operand IR::lvalue_operand(Function &fn, ast::Node *n)
       }
 
       switch (s->type) {
-      case SymbolType::Auto:
-      case SymbolType::Param:
-        ret = {.type=OperandType::Slot, .idx=s->slot};
+      case ir::SymbolType::Auto:
+      case ir::SymbolType::Param:
+        ret = {.type=ir::OperandType::Slot, .idx=s->slot};
         break;
-      case SymbolType::Global:
-        ret = {.type=OperandType::Global, .name=id.name};
+      case ir::SymbolType::Global:
+        ret = {.type=ir::OperandType::Global, .name=id.name};
         break;
-      case SymbolType::Extrn: {
+      case ir::SymbolType::Extrn: {
         auto g = m_global.lookup(id.name);
-        if (g && g->type == SymbolType::Global) {
-          ret = {.type=OperandType::Global, .name=id.name};
-        } else ret = {.type=OperandType::Label, .name=id.name};
+        if (g && g->type == ir::SymbolType::Global) {
+          ret = {.type=ir::OperandType::Global, .name=id.name};
+        } else ret = {.type=ir::OperandType::Label, .name=id.name};
       } break;
-      case SymbolType::Function: {
+      case ir::SymbolType::Function: {
         report_error(n->loc, "cannot take lvalue of function: '{}'", id.name);
       } break;
       }
@@ -296,12 +284,12 @@ Operand IR::lvalue_operand(Function &fn, ast::Node *n)
   return ret;
 }
 
-Operand IR::expr_operand(Function &fn, const ast::Node *n)
+ir::Operand IR::expr_operand(ir::Function &fn, const ast::Node *n)
 {
-  Operand r;
+  ir::Operand r;
   std::visit(overloaded{
     [&](const ast::FunCall &fc){
-      std::vector<Operand> args;
+      std::vector<ir::Operand> args;
       for (const ast::Node *n : fc.args) {
         args.push_back(expr_operand(fn, n));
       }
@@ -310,42 +298,42 @@ Operand IR::expr_operand(Function &fn, const ast::Node *n)
         report_error(fc.callee->loc, "only functions can be called");
         return;
       }
-      Operand callee = {.type=OperandType::Label, .name=std::get<ast::Name>(*fc.callee).name};
+      ir::Operand callee = {.type=ir::OperandType::Label, .name=std::get<ast::Name>(*fc.callee).name};
 
       r = emit_func(fn, callee, std::move(args));
     },
     [&](const ast::Ternary &t){
-      Operand slot = {.type=OperandType::Slot, .idx=fn.nslots++};
+      ir::Operand slot = {.type=ir::OperandType::Slot, .idx=fn.nslots++};
       generate_ternary(fn, t, slot);
       r = emit_load(fn, slot);
     },
     [&](const ast::Unary &u){
       auto operand = expr_operand(fn, u.operand);
-      r = emit_unary(fn, unary_op_of(u.op), operand);
+      r = emit_unary(fn, ir::unary_op_of(u.op), operand);
     },
     [&](const ast::BinOp &bo){
       auto lhs = expr_operand(fn, bo.lhs);
       auto rhs = expr_operand(fn, bo.rhs);
 
-      r = emit_binop(fn, binop_of(bo.op), lhs, rhs);
+      r = emit_binop(fn, ir::binop_of(bo.op), lhs, rhs);
     },
     [&](const ast::IncDec &id){
       auto loc = lvalue_operand(fn, id.value);
-      Operand old = emit_load(fn, loc);
-      Operand neu = emit_binop(fn, binop_of(id.op), old, make_imm(1));
+      ir::Operand old = emit_load(fn, loc);
+      ir::Operand neu = emit_binop(fn, ir::binop_of(id.op), old, make_imm(1));
       emit_store(fn, loc, neu);
       r = id.prefix ? neu : old;
     },
     [&](const ast::Assign &as){
       auto lhs = lvalue_operand(fn, as.target);
 
-      Operand val;
+      ir::Operand val;
       if (as.op == TokenType::Eq) {
         val = expr_operand(fn, as.value);
       } else {
         auto old = emit_load(fn, lhs);
-        Operand rhs = expr_operand(fn, as.value);
-        val = emit_binop(fn, binop_of(as.op), old, rhs);
+        ir::Operand rhs = expr_operand(fn, as.value);
+        val = emit_binop(fn, ir::binop_of(as.op), old, rhs);
       }
 
       emit_store(fn, lhs, val);
@@ -355,8 +343,8 @@ Operand IR::expr_operand(Function &fn, const ast::Node *n)
       r = emit_load(fn, expr_operand(fn, d.operand));
     },
     [&](ast::AddrOf ao){
-      Operand loc = lvalue_operand(fn, ao.operand);
-      if (loc.type == OperandType::Slot || loc.type == OperandType::Global) {
+      ir::Operand loc = lvalue_operand(fn, ao.operand);
+      if (loc.type == ir::OperandType::Slot || loc.type == ir::OperandType::Global) {
         r = emit_addrof(fn, loc);
       } else r = loc;
     },
@@ -370,16 +358,16 @@ Operand IR::expr_operand(Function &fn, const ast::Node *n)
       }
 
       switch(s->type) {
-      case SymbolType::Extrn:
-      case SymbolType::Function: r = {.type=OperandType::Label, .name=name}; break;
-      case SymbolType::Auto:
-      case SymbolType::Param: {
-        Operand slot = {.type=OperandType::Slot, .idx=s->slot};
+      case ir::SymbolType::Extrn:
+      case ir::SymbolType::Function: r = {.type=ir::OperandType::Label, .name=name}; break;
+      case ir::SymbolType::Auto:
+      case ir::SymbolType::Param: {
+        ir::Operand slot = {.type=ir::OperandType::Slot, .idx=s->slot};
         if (s->is_vector) r = emit_addrof(fn, slot);
         else r = emit_load(fn, slot);
       } break;
-      case SymbolType::Global: {
-        Operand g = {.type=OperandType::Global, .name=name};
+      case ir::SymbolType::Global: {
+        ir::Operand g = {.type=ir::OperandType::Global, .name=name};
         r = s->is_vector ? g : emit_load(fn, g);
       } break;
       }
@@ -391,7 +379,7 @@ Operand IR::expr_operand(Function &fn, const ast::Node *n)
   return r;
 }
 
-Operand IR::const_operand(const Scope &scope, const ast::Node *n)
+ir::Operand IR::const_operand(const ir::Scope &scope, const ast::Node *n)
 {
   if (auto *num   = std::get_if<ast::Number>(n)) return make_imm(num->value);
   if (auto *ch    = std::get_if<ast::Char>(n))   return make_imm(ch->value);
@@ -399,10 +387,10 @@ Operand IR::const_operand(const Scope &scope, const ast::Node *n)
   if (auto *ident = std::get_if<ast::Name>(n)) {
     auto s = scope.lookup(ident->name);
     if (s) {
-      if (s->type != SymbolType::Global) {
+      if (s->type != ir::SymbolType::Global) {
         report_error(n->loc, "expression is not constant");
       }
-      return {.type=OperandType::Global, .name=ident->name};
+      return {.type=ir::OperandType::Global, .name=ident->name};
     } else {
       report_error(n->loc, "undeclared identifier: '{}'", ident->name);
       return make_imm(0);
@@ -412,53 +400,14 @@ Operand IR::const_operand(const Scope &scope, const ast::Node *n)
   return make_imm(0);
 }
 
-void IR::emit(Function &fn, const Instr &instr)
-{
-  fn.cur().instrs.push_back(instr);
-}
-
-Operand IR::emit_binop(Function &fn, Op op, const Operand &lhs, const Operand &rhs)
-{
-  Operand dst = new_reg(fn);
-  emit(fn, {.op=op, .dst=dst, .a=lhs, .b=rhs});
-  return dst;
-}
-
-Operand IR::emit_unary(Function &fn, Op op, const Operand &s)
-{
-  Operand dst = new_reg(fn);
-  emit(fn, {.op=op, .dst=dst, .a=s});
-  return dst;
-}
-
-void IR::emit_store(Function &fn, const Operand &dst, const Operand &src)
-{ emit(fn, {.op=Op::Store, .dst=dst, .a=src}); }
-
-Operand IR::emit_load(Function &fn, const Operand &s)
-{ return emit_unary(fn, Op::Load, s); }
-
-Operand IR::emit_addrof(Function &fn, const Operand &s)
-{ return emit_unary(fn, Op::AddrOf, s); }
-
-Operand IR::emit_func(Function &fn, const Operand &callee, std::vector<Operand> &&args)
-{
-  Operand retval = new_reg(fn);
-  emit(fn, {.op=Op::Call, .dst=callee, .args=std::move(args)});
-  return retval;
-}
-
-Operand IR::new_reg(Function &fn) {
-  return {.type=OperandType::Reg, .idx=fn.next_reg++};
-}
-
-Operand IR::make_str(const std::string &str)
+ir::Operand IR::make_str(const std::string &str)
 {
   // TODO: String interning here
   m_module.strings.push_back(str);
-  return {.type=OperandType::Str, .idx=(int)m_module.strings.size() - 1};
+  return {.type=ir::OperandType::Str, .idx=(int)m_module.strings.size() - 1};
 }
 
-std::string Module::to_string(size_t indentation)
+std::string ir::Module::to_string(size_t indentation)
 {
   std::string result;
 
@@ -494,21 +443,39 @@ std::string Module::to_string(size_t indentation)
     format_append(result, "fn {}({}):\n", name, ctx.nparams);
     for (size_t i = 0; auto &block : ctx.blocks) {
       format_append(result, "{}({}):\n", block.label, i);
-      for (auto &instr : block.instrs) {
+      for (auto &op : block.ops) {
         indent();
-        result += ::to_string(instr.op);
+        result += ir::to_string(op);
         result += '(';
 
         size_t start = result.size();
-        auto append_op = [&](const Operand &o){
+        auto append_str = [&](std::string_view str){
           if (result.size() != start) result += ", ";
-          result += o.to_string();
+          result += str;
         };
+        auto append_op = [&](const Operand &o){ append_str(o.to_string()); };
 
-        if (instr.dst) append_op(*instr.dst);
-        if (instr.a)   append_op(*instr.a);
-        if (instr.b)   append_op(*instr.b);
-        for (auto &a : instr.args) append_op(a);
+        std::visit(overloaded{
+          [&](const None   &v) {},
+          [&](const Load   &v) { append_op(v.dst); append_op(v.src); },
+          [&](const Store  &v) { append_op(v.dst); append_op(v.src); },
+          [&](const Ret    &v) { append_op(v.value); },
+          [&](const AddrOf &v) { append_op(v.dst); append_op(v.value); },
+          [&](const Jmp    &v) { append_op(v.block); },
+          [&](const Br     &v) { append_op(v.cond); append_op(v.then_b); append_op(v.else_b); },
+          [&](const Call   &v) {
+            append_op(v.callee); append_op(v.retval);
+            for (auto &a : v.args) append_op(a);
+          },
+          [&](const Binary &v) {
+            append_str(ir::to_string(v.type));
+            append_op(v.dst); append_op(v.lhs); append_op(v.rhs);
+          },
+          [&](const Unary  &v) {
+            append_str(ir::to_string(v.type));
+            append_op(v.dst); append_op(v.value);
+          },
+        }, op);
 
         result += ")\n";
       }

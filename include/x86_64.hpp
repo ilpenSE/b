@@ -4,14 +4,11 @@
 
 class X86_64Codegen final : public Codegen {
 public:
-  X86_64Codegen(const Module &mod, const Scope &scope, const Target &t,
+  X86_64Codegen(const ir::Module &mod, const ir::Scope &scope, const Target &t,
                 std::unique_ptr<AsmDialect> dialect)
   : Codegen(mod, scope, t, std::move(dialect)) {}
 
-  virtual void gen_func_prolog(std::string_view name) override;
-  virtual void gen_func_epilog(std::string_view name) override;
-
-#define X(Enum) virtual void gen_##Enum(const Function &fn, const Instr &instr) override;
-OPS
-#undef X
+  void gen_func_prolog(std::string_view name) override;
+  void gen_func_epilog(std::string_view name) override;
+  void emit_op(const ir::Function &fn, const ir::Op &op) override;
 };

@@ -28,11 +28,12 @@ constexpr flag::Table tbl{
   flag::Spec{"--list-targets", "List compilation targets"},
 };
 
+// TODO: Parse strings at compile time and generate Codegen classes much more easily.
 std::vector<std::string_view> targets = {
   "x86_64-fasm-linux", "x86_64-fasm-windows",
 };
 
-std::unique_ptr<Codegen> make_codegen(std::string_view target, const Module &mod, const Scope &s)
+std::unique_ptr<Codegen> make_codegen(std::string_view target, const ir::Module &mod, const ir::Scope &s)
 {
   Arch arch;
   std::unique_ptr<AsmDialect> dialect;
@@ -41,7 +42,7 @@ std::unique_ptr<Codegen> make_codegen(std::string_view target, const Module &mod
   for (size_t i = 0; i < 3; i++) {
     auto pos = target.find('-');
     auto chopped = target.substr(0, pos);
-    target.remove_prefix(pos);
+    target.remove_prefix(pos == std::string_view::npos ? target.size() : pos + 1);
 
     switch (i) {
     case 0: {

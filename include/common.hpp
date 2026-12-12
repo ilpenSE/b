@@ -9,7 +9,7 @@
 
 namespace as {
 enum class Width : uint8_t { B8 = 0, B16, B32, B64, Count };
-enum class Class : uint8_t { Gpr = 0, Xmm, Count };
+enum class Class : uint8_t { Gpr /* General Purpose Register */ = 0, Xmm, Count };
 
 struct Reg {
   uint16_t id = 0;
@@ -34,7 +34,7 @@ struct Reg {
         id = i; cls = Class::Xmm; return;
       }
     }
-    throw "unknown register";
+    throw "unknown register"; // it errors out in compile-time with of course bunch of meaningless messages
   }
 
   constexpr std::string_view name() const {
@@ -97,7 +97,7 @@ struct ABI {
   std::span<const as::Reg> float_args;
   std::span<const as::Reg> callee_saved;
   as::Reg ret; // Return value
-  size_t shadow_space;
+  size_t shadow_space; // Some weird shit only makes sense for Windows
   size_t alignment; // Stack Alignment
 };
 
@@ -153,6 +153,8 @@ template<class... Ts> struct overloaded : Ts... {
 };
 template<class... Ts> overloaded(Ts...) -> overloaded<Ts...>;
 
+// Automatic std::format wrappers because standart ones are so fucking verbose
+// Whoever came up with this idea should hang themselves.
 #define SPECIALIZE_SV_FORMATTER_FOR(Type) \
 template <> \
 struct std::formatter<Type> : std::formatter<std::string_view> { \
@@ -193,13 +195,16 @@ void format_append(std::string &out, std::format_string<Args...> fmt, Args &&...
   std::format_to(std::back_inserter(out), fmt, std::forward<Args>(args)...);
 }
 
+// Simple wrappers for disabling copy and let compiler to generate move semantics
+// So you don't have to type the class/struct name for 4 TIMES IN ORDER TO DISABLE
+// FUCKING COPY OR DEFAULTING MOVE SEMANTIC
 #define DISABLE_COPY(Type) \
   Type(const Type &) = delete; \
   Type &operator=(const Type &) = delete;
 
 #define DEFAULT_MOVE(Type) \
-  Type(Type &&) = default; \
-  Type &operator=(Type &&) = default;
+  Type(Type &&) noexcept = default; \
+  Type &operator=(Type &&) noexcept = default;
 
 struct File {
   std::string name;
@@ -225,6 +230,7 @@ struct File {
 extern std::optional<File> read_entire_file(const char *file_name);
 extern size_t write_entire_file(const std::string &name, const std::string &content);
 
+// Simple defer in Slop++
 struct DeferHelper {
   template <typename F>
   struct Guard {
@@ -238,6 +244,7 @@ struct DeferHelper {
 #define _DEFER_CONCAT(a, b) _DEFER_CONCAT_(a, b)
 #define defer auto _DEFER_CONCAT(_defer_, __LINE__) = DeferHelper{} + [&]()
 
+// Another thing that's useful but STL doesn't provide
 template <typename T, typename Variant>
 struct is_alternative_of;
 
@@ -245,6 +252,8 @@ template <typename T, typename... Ts>
 struct is_alternative_of<T, std::variant<Ts...>>
     : std::bool_constant<(std::is_same_v<T, Ts> || ...)> {};
 
+// Simple printers around C++20 format thing
+// It took whole 3 years to just implement/standartize those
 template <typename... Args>
 inline void println(FILE *f, std::format_string<Args...> fmt, Args &&...args)
 {
@@ -283,6 +292,17 @@ inline void eprint(std::format_string<Args...> fmt, Args &&...args)
   print(stderr, fmt, std::forward<Args>(args)...);
 }
 
+#define BASH_RED "\e[0;31m"
+#define BASH_RESET "\e[0m"
+
+template <typename... Args>
+inline void log_err(std::format_string<Args...> fmt, Args &&... args)
+{
+  eprint(BASH_RED "ERROR: " BASH_RESET);
+  eprintln(fmt, std::forward<Args>(args)...);
+}
+
+// Todo, panic and unreachable functions with horrible syntax of Slop++
 [[noreturn]]
 inline void todo(std::string_view msg = "", std::source_location loc = std::source_location::current())
 {
@@ -299,16 +319,6 @@ inline void unreachable(std::string_view msg = "", std::source_location loc = st
 #else // GNUC, clang, etc.
   __builtin_unreachable();
 #endif
-}
-
-#define BASH_RED "\e[0;31m"
-#define BASH_RESET "\e[0m"
-
-template <typename... Args>
-inline void log_err(std::format_string<Args...> fmt, Args &&... args)
-{
-  eprint(BASH_RED "ERROR: " BASH_RESET);
-  eprintln(fmt, std::forward<Args>(args)...);
 }
 
 template <typename... Args>

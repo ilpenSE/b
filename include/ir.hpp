@@ -1,8 +1,11 @@
 #pragma once
 
+#include "common.hpp"
 #include <string>
 #include "parser.hpp"
 #include <unordered_map>
+
+namespace ir {
 
 #define SYMBOL_TYPES \
   X(Global) \
@@ -26,9 +29,11 @@ SYMBOL_TYPES
   default: return "<unknown>";
   }
 }
+} // namespace ir
 
-SPECIALIZE_SV_FORMATTER_FOR(SymbolType);
+SPECIALIZE_SV_FORMATTER_FOR(ir::SymbolType)
 
+namespace ir {
 struct Symbol {
   SymbolType type;
   Location loc;
@@ -44,8 +49,6 @@ struct Symbol {
     return std::format("Symbol{{.type={}, .loc={}}}", type, loc);
   }
 };
-
-SPECIALIZE_STR_FORMATTER_FOR_STRUCT(Symbol);
 
 using Symbols = std::unordered_map<std::string_view, Symbol>;
 
@@ -97,8 +100,6 @@ struct Scope {
   }
 };
 
-using Reg = int;
-
 #define OPERAND_TYPES \
   X(Reg) \
   X(Imm) \
@@ -132,7 +133,7 @@ struct Operand {
 
   std::string to_string() const
   {
-    return std::format("{}({})", ::to_string(type), effective_field());
+    return std::format("{}({})", ir::to_string(type), effective_field());
   }
 
   constexpr std::string effective_field() const
@@ -160,13 +161,29 @@ struct GlobalData {
   std::vector<Operand> inits;
 };
 
-#define OPS \
+#define UNARYOPS \
+ X(None) \
+ X(Not) \
+ X(Neg) \
+
+enum class UnaryOp {
+#define X(E) E,
+UNARYOPS
+#undef X
+};
+
+constexpr std::string_view to_string(UnaryOp uo)
+{
+  switch (uo) {
+#define X(E) case UnaryOp::E: return #E;
+UNARYOPS
+#undef X
+  }
+  return "Fuck C++ control flow analyzer";
+}
+
+#define BINOPS \
   X(None) \
-  X(Load) \
-  X(Store) \
-  X(Call) \
-  X(Ret) \
-  X(AddrOf) \
   X(Add) \
   X(Sub) \
   X(Mult) \
@@ -176,103 +193,139 @@ struct GlobalData {
   X(Or) \
   X(Shl) \
   X(Shr) \
-  X(Not) \
-  X(Neg) \
-  X(Jmp) \
   X(Gt) \
   X(Ge) \
   X(Lt) \
   X(Le) \
   X(Eq) \
   X(NotEq) \
-  X(Br) \
 
-enum class Op {
+enum class BinOp {
 #define X(Enum) Enum,
-OPS
+  BINOPS
 #undef X
 };
 
-constexpr std::string_view to_string(Op op)
+constexpr std::string_view to_string(BinOp bo)
 {
-  switch (op) {
-#define X(Enum) case Op::Enum: return #Enum;
+  switch (bo) {
+#define X(Enum) case BinOp::Enum: return #Enum;
+BINOPS
+#undef X
+  }
+  return "Fuck C++ control flow analyzer";
+}
+
+#define OPS \
+  X(None,   ) \
+  X(Load,   Operand dst, src; ) \
+  X(Store,  Operand dst, src; ) \
+  X(Call,   Operand retval, callee; std::vector<Operand> args; ) \
+  X(Ret,    Operand value; ) \
+  X(AddrOf, Operand dst, value; ) \
+  X(Binary, BinOp type; Operand dst, lhs, rhs; ) \
+  X(Unary,  UnaryOp type; Operand dst, value; ) \
+  X(Jmp,    Operand block; ) \
+  X(Br,     Operand cond, then_b, else_b; ) \
+
+#define X(StName, ...) struct StName { __VA_ARGS__ };
 OPS
 #undef X
-  default: return "<unknown>";
-  }
+
+using OpVariant = std::variant<
+  std::monostate
+  #define X(StName, ...) , StName
+  OPS
+  #undef X
+>;
+
+struct Op : OpVariant {
+  using variant::variant;
+  using variant::operator=;
+
+  Op() = default;
+  DISABLE_COPY(Op)
+  DEFAULT_MOVE(Op)
+  ~Op() = default;
+};
+
+constexpr std::string_view to_string(const Op &op)
+{
+  std::string_view result;
+  std::visit(overloaded{
+#define X(StName, ...) [&](const StName &){ result = #StName; },
+OPS
+#undef X
+  }, op);
+  return result;
 }
 
-constexpr Op unary_op_of(TokenType tt)
+constexpr UnaryOp unary_op_of(TokenType tt)
 {
   switch (tt) {
-  case TokenType::Minus: return Op::Neg;
-  case TokenType::Not: return Op::Not;
-  default: return Op::None;
+  case TokenType::Minus: return UnaryOp::Neg;
+  case TokenType::Not: return UnaryOp::Not;
+  default: return UnaryOp::None;
   }
 }
 
-constexpr Op binop_of(TokenType tt)
+constexpr BinOp binop_of(TokenType tt)
 {
   switch (tt) {
   case TokenType::PlusAssign:
   case TokenType::Plus:
-    return Op::Add;
+    return BinOp::Add;
   case TokenType::MinusAssign:
   case TokenType::Minus:
-    return Op::Sub;
+    return BinOp::Sub;
   case TokenType::MulAssign:
   case TokenType::Asterisk:
-    return Op::Mult;
+    return BinOp::Mult;
   case TokenType::DivAssign:
   case TokenType::Slash:
-    return Op::Div;
+    return BinOp::Div;
   case TokenType::ModAssign:
   case TokenType::Mod:
-    return Op::Mod;
+    return BinOp::Mod;
   case TokenType::AndAssign:
   case TokenType::Ampersand:
-    return Op::And;
+    return BinOp::And;
   case TokenType::OrAssign:
   case TokenType::Pipe:
-    return Op::Or;
+    return BinOp::Or;
   case TokenType::ShlAssign:
   case TokenType::Shl:
-    return Op::Shl;
+    return BinOp::Shl;
   case TokenType::ShrAssign:
   case TokenType::Shr:
-    return Op::Shr;
+    return BinOp::Shr;
   case TokenType::Inc:
-    return Op::Add;
+    return BinOp::Add;
   case TokenType::Dec:
-    return Op::Sub;
+    return BinOp::Sub;
   case TokenType::GreaterThan:
-    return Op::Gt;
+    return BinOp::Gt;
   case TokenType::LessThan:
-    return Op::Lt;
+    return BinOp::Lt;
   case TokenType::LessEq:
-    return Op::Le;
+    return BinOp::Le;
   case TokenType::GreaterEq:
-    return Op::Ge;
+    return BinOp::Ge;
   case TokenType::EqEq:
-    return Op::Eq;
+    return BinOp::Eq;
   case TokenType::NotEq:
-    return Op::NotEq;
-  default: return Op::None;
+    return BinOp::NotEq;
+  default: return BinOp::None;
   }
 }
 
-struct Load { Operand dst, src; };
-
-struct Instr {
-  Op op;
-  std::optional<Operand> dst, a, b;
-  std::vector<Operand> args; // for function calls
-};
-
-struct BasicBlock {
+// Move-only, DO NOT COPY!!
+// Compiler'll generate shit ton of error messages because Op isn't copyable
+// And deleting copy ctor makes Block non-aggregate and so you cannot use
+// C99's designated initializer on it. C++ is a fucking horrible language.
+struct Block {
   std::string_view label{};
-  std::vector<Instr> instrs{};
+  std::vector<Op> ops{};
 };
 using BlockIdx = size_t;
 
@@ -288,8 +341,12 @@ struct Switch {
   BlockIdx end_b;
 };
 
+// Move-only, DO NOT COPY!!
+// Compiler'll generate shit ton of error messages because Op isn't copyable
+// And deleting copy ctor makes Function non-aggregate and so you cannot use
+// C99's designated initializer on it. C++ is a fucking horrible language.
 struct Function {
-  std::vector<BasicBlock> blocks{};
+  std::vector<Block> blocks{};
   std::unordered_map<std::string_view, Label> labels;
   std::vector<Switch> switches;
 
@@ -300,21 +357,15 @@ struct Function {
 
   BlockIdx current_block = 0; // blocks may reallocate, keep index instead of pointer
 
-  BasicBlock &cur() { return blocks[current_block]; }
+  Block &cur() { return blocks[current_block]; }
 
-  // returns true if given block is terminated
-  // ends with terminator operand (jmp/ret/br)
+  // returns true if given block is "terminated"
+  // so it ends with terminator operand (jmp/ret/br)
   bool is_terminated(BlockIdx idx)
   {
-    auto &instrs = blocks[idx].instrs;
-    if (instrs.empty()) return false;
-    switch (instrs.back().op) {
-    case Op::Jmp:
-    case Op::Br:
-    case Op::Ret:
-      return true;
-    default: return false;
-    }
+    auto &ops = blocks[idx].ops;
+    if (ops.empty()) return false;
+    return is_one_of<Jmp, Br, Ret>(ops.back());
   }
   bool is_terminated() { return is_terminated(current_block); }
 
@@ -343,11 +394,14 @@ struct Module {
   // Converts IR to human-readable string
   std::string to_string(size_t indent = 4);
 };
+} // namespace ir
+
+SPECIALIZE_STR_FORMATTER_FOR_STRUCT(ir::Symbol)
 
 class IR {
   const File &m_tu;
-  Module m_module{};
-  Scope m_global{};
+  ir::Module m_module{};
+  ir::Scope m_global{};
   size_t m_nerr = 0;
 
   void generate_func(const ast::FunDef &func);
@@ -356,19 +410,19 @@ class IR {
 
   void declare_global(const ast::VarDef &var);
   void define_function(const ast::FunDef &func);
-  void generate_stmt      (Function &fn, const ast::Node *stmt);
-  void generate_ifstmt    (Function &fn, const ast::IfStmt &s);
-  void generate_whilestmt (Function &fn, const ast::WhileStmt &s);
-  void generate_switchstmt(Function &fn, const ast::SwitchStmt &s);
-  void generate_caselabel (Function &fn, const ast::CaseLabel &s, Location loc);
-  void generate_return    (Function &fn, const ast::ReturnStmt &s);
-  void generate_ternary   (Function &fn, const ast::Ternary &t, Operand &out);
-  void generate_goto      (Function &fn, const ast::GotoStmt &s, Location loc);
-  void generate_label     (Function &fn, const ast::Label &l, Location loc);
+  void generate_stmt      (ir::Function &fn, const ast::Node *stmt);
+  void generate_ifstmt    (ir::Function &fn, const ast::IfStmt &s);
+  void generate_whilestmt (ir::Function &fn, const ast::WhileStmt &s);
+  void generate_switchstmt(ir::Function &fn, const ast::SwitchStmt &s);
+  void generate_caselabel (ir::Function &fn, const ast::CaseLabel &s, Location loc);
+  void generate_return    (ir::Function &fn, const ast::ReturnStmt &s);
+  void generate_ternary   (ir::Function &fn, const ast::Ternary &t, ir::Operand &out);
+  void generate_goto      (ir::Function &fn, const ast::GotoStmt &s, Location loc);
+  void generate_label     (ir::Function &fn, const ast::Label &l, Location loc);
 
   template <typename ThenF, typename ElseF>
   requires std::invocable<ThenF, const ast::Node *> && std::invocable<ElseF, const ast::Node *>
-  void generate_conditional(Function &fn, const ast::Node *cond,
+  void generate_conditional(ir::Function &fn, const ast::Node *cond,
                             const ast::Node *then_case, const ast::Node *else_case,
                             ThenF on_then, ElseF on_else)
   {
@@ -378,8 +432,9 @@ class IR {
 
     auto condition = expr_operand(fn, cond);
 
-    emit(fn, {.op=Op::Br, .a=condition, .b=make_block(then_b),
-              .args={make_block(else_case ? else_b : end_b)}});
+    emit(fn, ir::Br{.cond=condition,
+                    .then_b=make_block(then_b),
+                    .else_b=make_block(else_case ? else_b : end_b)});
 
     fn.set_block(then_b);
     on_then(then_case);
@@ -395,26 +450,78 @@ class IR {
   }
 
   // Makers for operand
-  Operand make_str(const std::string &str);
-  Operand make_block(int idx)
-  { return {.type=OperandType::Block, .idx=idx}; }
+  ir::Operand make_str(const std::string &str);
+  ir::Operand make_block(int idx)
+  { return {.type=ir::OperandType::Block, .idx=idx}; }
 
-  Operand const_operand(const Scope &scope, const ast::Node *n);
-  Operand expr_operand(Function &fn, const ast::Node *n);
-  Operand lvalue_operand(Function &fn, ast::Node *n);
+  ir::Operand const_operand(const ir::Scope &scope, const ast::Node *n);
+  ir::Operand expr_operand(ir::Function &fn, const ast::Node *n);
+  ir::Operand lvalue_operand(ir::Function &fn, ast::Node *n);
 
-  Operand new_reg(Function &fn);
+  ir::Operand new_reg(ir::Function &fn)
+  { return {.type=ir::OperandType::Reg, .idx=fn.next_reg++}; }
 
-  Operand emit_func        (Function &fn,   const Operand &callee, std::vector<Operand> &&args);
-  Operand emit_binop       (Function &func, Op op, const Operand &lhs, const Operand &rhs);
-  Operand emit_unary       (Function &func, Op op, const Operand &s);
-  Operand emit_load        (Function &func, const Operand &s);
-  Operand emit_addrof      (Function &func, const Operand &s);
-  void    emit             (Function &fn,   const Instr &instr);
-  void    emit_store       (Function &fn,   const Operand &dst, const Operand &src);
-  void    emit_jmp         (Function &func, BlockIdx bidx);
-  void    emit_jmp_if_open (Function &func, BlockIdx bidx);
-  void    emit_ret         (Function &func, const Operand &o);
+  ir::Operand emit_binop(ir::Function &fn, ir::BinOp op, const ir::Operand &lhs, const ir::Operand &rhs)
+  {
+    ir::Operand dst = new_reg(fn);
+    emit(fn, ir::Binary{.type=op, .dst=dst, .lhs=lhs, .rhs=rhs});
+    return dst;
+  }
+
+  ir::Operand emit_unary(ir::Function &fn, ir::UnaryOp op, const ir::Operand &s)
+  {
+    ir::Operand dst = new_reg(fn);
+    emit(fn, ir::Unary{.type=op, .dst=dst, .value=s});
+    return dst;
+  }
+
+  ir::Operand emit_load(ir::Function &fn, const ir::Operand &s)
+  {
+    ir::Operand dst = new_reg(fn);
+    emit(fn, ir::Load{.dst=dst, .src=s});
+    return dst;
+  }
+
+  ir::Operand emit_addrof(ir::Function &fn, const ir::Operand &s)
+  {
+    ir::Operand dst = new_reg(fn);
+    emit(fn, ir::AddrOf{.dst=dst, .value=s});
+    return dst;
+  }
+
+  ir::Operand emit_func(ir::Function &fn, const ir::Operand &callee, std::vector<ir::Operand> &&args)
+  {
+    ir::Operand retval = new_reg(fn);
+    emit(fn, ir::Call{.retval=retval, .callee=callee, .args=std::move(args)});
+    return retval;
+  }
+
+  void emit(ir::Function &fn, ir::Op &&op)
+  { fn.cur().ops.push_back(std::move(op)); }
+
+  void emit_store(ir::Function &fn, const ir::Operand &dst, const ir::Operand &src)
+  { emit(fn, ir::Store{.dst=dst, .src=src}); }
+
+  // BlockIdx versions
+  void emit_jmp(ir::Function &func, const ir::BlockIdx &idx)
+  { emit_jmp(func, make_block(idx)); }
+  void emit_jmp_if_open(ir::Function &func, const ir::BlockIdx &idx)
+  { emit_jmp_if_open(func, make_block(idx)); }
+
+  // Operand versions
+  void emit_jmp(ir::Function &func, const ir::Operand &block)
+  { emit(func, ir::Jmp{.block=block}); }
+  void emit_jmp_if_open(ir::Function &func, const ir::Operand &block)
+  { if (!func.is_terminated()) emit_jmp(func, block); }
+
+  void emit_ret(ir::Function &func, const ir::Operand &o)
+  { emit(func, ir::Ret{.value=o}); }
+
+  // Br with BlockIdx and Operand except condition, it's always Operand
+  void emit_br(ir::Function &func, const ir::Operand &c, const ir::BlockIdx &t, const ir::BlockIdx &e)
+  { emit(func, ir::Br{.cond=c, .then_b=make_block(t), .else_b=make_block(e)}); }
+  void emit_br(ir::Function &func, const ir::Operand &c, const ir::Operand &t, const ir::Operand &e)
+  { emit(func, ir::Br{.cond=c, .then_b=t, .else_b=e}); }
 
   struct ReportErrorOpts {
     size_t off = 0, len = 1;
@@ -439,10 +546,10 @@ class IR {
 public:
   IR(const File &f) : m_tu(f) {}
 
-  static Operand make_imm(int64_t val) {
-    return Operand{.type=OperandType::Imm, .imm=val};
+  static ir::Operand make_imm(int64_t val) {
+    return ir::Operand{.type=ir::OperandType::Imm, .imm=val};
   }
 
   auto error_count() { return m_nerr; }
-  std::pair<Module, Scope> generate(const ast::Program &program);
+  std::pair<ir::Module, ir::Scope> generate(const ast::Program &program);
 };

@@ -11,25 +11,21 @@ public:
   std::string generate();
 
 protected:
-  Codegen(const Module &mod, const Scope &scope, const Target &t, std::unique_ptr<AsmDialect> dialect) :
+  Codegen(const ir::Module &mod, const ir::Scope &scope, const Target &t, std::unique_ptr<AsmDialect> dialect) :
     m_asm({}), m_ir(mod), m_global(scope), m_target(t), m_dialect(std::move(dialect))
   {
     m_dialect->out = &m_asm;
   }
 
   std::string m_asm;
-  const Module &m_ir;
-  const Scope &m_global;
+  const ir::Module &m_ir;
+  const ir::Scope &m_global;
   const Target &m_target;
   std::unique_ptr<AsmDialect> m_dialect;
 
   virtual void gen_func_prolog(std::string_view name) = 0;
   virtual void gen_func_epilog(std::string_view name) = 0;
-  void emit_instr(const Function &fn, const Instr &instr);
-
-#define X(Enum) virtual void gen_##Enum(const Function &fn, const Instr &instr) = 0;
-OPS
-#undef X
+  virtual void emit_op(const ir::Function &fn, const ir::Op &op) = 0;
 
   void indent() { m_asm.append(4, ' '); }
 
