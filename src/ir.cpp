@@ -24,7 +24,7 @@ void IR::define_function(const ast::FunDef &fn)
   }
   fctx.nparams = fn.params.size();
 
-  fctx.new_block("entry");
+  fctx.new_block("fn.entry");
   fctx.set_block(0);
 
   std::span<ast::Node *const> stmts;

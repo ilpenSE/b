@@ -98,7 +98,7 @@ public:
 
       auto idx = find(arg);
       if (idx == N) {
-        std::fprintf(stderr, "ERROR: unknown option: %.*s", (int)arg.size(), arg.data());
+        std::fprintf(stderr, "ERROR: unknown option: %.*s\n", (int)arg.size(), arg.data());
         return false;
       }
 
@@ -107,7 +107,7 @@ public:
       if (inline_val.has_value()) m_vals[idx].str = *inline_val;
       else if (i + 1 < argc)      m_vals[idx].str = argv[++i];
       else {
-        std::fprintf(stderr, "ERROR: %.*s requires a value", (int)arg.size(), arg.data());
+        std::fprintf(stderr, "ERROR: %.*s requires a value\n", (int)arg.size(), arg.data());
         return false;
       }
     }

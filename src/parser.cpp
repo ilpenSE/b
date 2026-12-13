@@ -375,6 +375,7 @@ ast::Node *Parser::parse_unary()
 ast::Node *Parser::parse_ternary()
 {
   ast::Node *cond = parse_binary(0);
+  if (!cond) return nullptr;
   Location saved_loc = cond->loc;
   if (!cond || !expect(TokenType::Question)) return cond;
   ast::Node *then_expr = parse_binary(0);

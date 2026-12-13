@@ -9,6 +9,8 @@
 #include "x86_64.hpp"
 #include <memory>
 #include <ranges>
+#include <algorithm>
+#include <cassert>
 
 // POSIX
 #include <spawn.h>
@@ -25,58 +27,44 @@ constexpr flag::Table tbl{
   flag::Spec{"--output", "Set output file", "-o", flag::Kind::Str},
   flag::Spec{"--emit-ir", "Emit intermediate representation of compiled source code"},
   flag::Spec{"--target", "Specify target compiled to", "-t", flag::Kind::Str},
+  flag::Spec{"-S", "Emit assembly of compiled source code"},
   flag::Spec{"--list-targets", "List compilation targets"},
 };
 
-// TODO: Parse strings at compile time and generate Codegen classes much more easily.
-std::vector<std::string_view> targets = {
+constexpr auto targets = std::to_array<std::string_view>({
   "x86_64-fasm-linux", "x86_64-fasm-windows",
-};
+});
 
-std::unique_ptr<Codegen> make_codegen(std::string_view target, const ir::Module &mod, const ir::Scope &s)
+consteval std::pair<Target, Assembler> parse_target(std::string_view str)
 {
-  Arch arch;
-  std::unique_ptr<AsmDialect> dialect;
-  const Target *t = nullptr;
-
-  for (size_t i = 0; i < 3; i++) {
-    auto pos = target.find('-');
-    auto chopped = target.substr(0, pos);
-    target.remove_prefix(pos == std::string_view::npos ? target.size() : pos + 1);
-
-    switch (i) {
-    case 0: {
-      if (chopped == "x86_64") arch = Arch::X86_64;
-      else return nullptr;
-    } break;
-    case 1: {
-      if (chopped == "fasm") dialect = std::make_unique<FasmDialect>();
-      else return nullptr;
-    } break;
-    case 2: {
-      if (chopped == "linux") dialect->os = Os::Linux;
-      else if (chopped == "windows") dialect->os = Os::Windows;
-      else return nullptr;
-    } break;
-    default: return nullptr;
-    }
-  }
-
-  switch (arch) {
-  case Arch::X86_64: {
-    switch (dialect->os) {
-    case Os::Linux: t = &systemv_x86_64_target; break;
-    case Os::Windows: t = &win64_x86_64_target; break;
-    case Os::Darwin: todo("macos support"); break;
-    }
-    return std::make_unique<X86_64Codegen>(mod, s, *t, std::move(dialect));
+  auto rest = str;
+  auto next = [&]{
+    auto pos = rest.find('-');
+    auto part = rest.substr(0, pos);
+    rest.remove_prefix(pos == std::string_view::npos ? rest.size() : pos + 1);
+    return part;
   };
-  case Arch::AARCH64: todo("aarch64 support"); break;
-  case Arch::Count: break;
-  }
 
-  return nullptr;
+  Target t;
+  t.arch = to_arch(next());
+  if (t.arch == Arch::None) throw "unknown architecture";
+
+  auto as = to_assembler(next());
+  if (as == Assembler::None) throw "unknown assembler";
+
+  t.os = to_os(next());
+  if (t.os == Os::None) throw "unknown OS";
+
+  return {t, as};
 }
+
+constexpr auto target_specs = []() consteval {
+  std::array<std::pair<Target, Assembler>, targets.size()> specs;
+  for (size_t i = 0; i < targets.size(); i++) {
+    specs[i] = parse_target(targets[i]);
+  }
+  return specs;
+}();
 
 std::optional<size_t> find_target(std::string_view target)
 {
@@ -85,6 +73,24 @@ std::optional<size_t> find_target(std::string_view target)
     i++;
   }
   return std::nullopt;
+}
+
+std::unique_ptr<Codegen> make_codegen(const Target &t, Assembler assembler, const ir::Module &mod, const ir::Scope &s)
+{
+  std::unique_ptr<as::Dialect> dialect;
+  switch (assembler) {
+  case Assembler::Fasm: dialect = std::make_unique<as::Fasm>(); break;
+  case Assembler::None: case Assembler::Count: return nullptr;
+  }
+  dialect->os = t.os;
+
+  switch (t.arch) {
+  case Arch::X86_64: return std::make_unique<x86_64::Codegen>(mod, s, t, std::move(dialect));
+  case Arch::AARCH64: todo("aarch64 is not supported");
+  case Arch::None: case Arch::Count: return nullptr;
+  }
+
+  return nullptr;
 }
 
 #ifdef __x86_64__
@@ -137,7 +143,7 @@ bool call_cmd(const char *program, Args &&...args)
 
   int wstatus = 0;
   waitpid(pid, &wstatus, 0);
-  if (WIFEXITED(wstatus)) return true;
+  if (WIFEXITED(wstatus) && WEXITSTATUS(wstatus) == 0) return true;
   return false;
 }
 
@@ -165,12 +171,16 @@ int main(int argc, char **argv)
     return 0;
   }
 
-  auto target = p.get("--target", DEFAULT_TARGET);
-  if (!find_target(target)) {
+  // Extract target
+  auto target_str = p.get("--target", DEFAULT_TARGET);
+  auto idx = find_target(target_str);
+  if (!idx) {
     list_targets(stderr);
-    panic("target not found: '{}'", target);
+    panic("target not found: '{}'", target_str);
   }
+  const auto &[target, assembler] = target_specs[*idx];
 
+  // Collect files
   for (int i = 1; i < argc; i++) {
     std::string_view arg = argv[i];
     if (*arg.data() != '-') {
@@ -185,6 +195,7 @@ int main(int argc, char **argv)
     panic("no input files");
   }
 
+  // Main loop of each file
   int ret = 0;
   for (const File &f : input_files) {
     size_t errcnt = 0;
@@ -227,7 +238,8 @@ int main(int argc, char **argv)
 
     auto output_file = p.get("--output", "a.out");
 
-    auto cg = make_codegen(target, module, gscope);
+    // Assembly generation
+    auto cg = make_codegen(target, assembler, module, gscope);
     auto assembly = cg->generate();
 
     auto s_file = f.name;
@@ -236,9 +248,18 @@ int main(int argc, char **argv)
       panic("could not write entire file: {}", s_file);
     }
 
-    // fasm s_file
-    if (!call_cmd("fasm", s_file.c_str())) { ret = 1; continue; }
+    if (p.has("-S")) continue;
 
+    bool con = false;
+    switch (assembler) {
+    case Assembler::Fasm: {
+      if (!call_cmd("fasm", s_file.c_str())) { ret = 1; con = true; }
+    }
+    case Assembler::Count: case Assembler::None: break;
+    }
+    if (con) continue;
+
+    // Linking
     auto o_file = f.name;
     o_file += ".o";
     if (!call_cmd("gcc", o_file.c_str(), "-o", output_file.data())) ret = 1;
