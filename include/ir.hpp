@@ -392,7 +392,7 @@ struct Module {
   std::vector<std::string> strings;
 
   // Converts IR to human-readable string
-  std::string to_string(size_t indent = 4);
+  std::string to_string(size_t indent = 4) const;
 };
 } // namespace ir
 
@@ -405,9 +405,6 @@ class IR {
   size_t m_nerr = 0;
 
   void generate_func(const ast::FunDef &func);
-  void generate_global(const ast::VarDef &var);
-  // TODO: generate while auto and other statements...
-
   void declare_global(const ast::VarDef &var);
   void define_function(const ast::FunDef &func);
   void generate_stmt      (ir::Function &fn, const ast::Node *stmt);
@@ -551,5 +548,7 @@ public:
   }
 
   auto error_count() { return m_nerr; }
-  std::pair<ir::Module, ir::Scope> generate(const ast::Program &program);
+  std::pair<const ir::Module &, const ir::Scope &> generate(const ast::Program &program);
+
+  DISABLE_COPY(IR)
 };

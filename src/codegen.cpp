@@ -33,6 +33,24 @@ std::string Codegen::generate()
     gen_func_epilog();
   }
 
+  std::unordered_map<std::string_view, ir::GlobalData> zero_globals;
+
+  m_dialect->section(as::Section::Data);
+  for (const auto &[name, gd] : m_ir.globals) {
+    if (gd.inits.size() == 0) {
+      zero_globals[name] = std::move(gd);
+      continue;
+    }
+    m_dialect->label(std::format("glob_{}", name));
+    m_dialect->data_words(gd.inits, gd.words);
+  }
+
+  m_dialect->section(as::Section::Bss);
+  for (const auto &[name, gd] : zero_globals) {
+    m_dialect->label(std::format("glob_{}", name));
+    m_dialect->reserve(as::Width::B64, gd.words);
+  }
+
   m_dialect->section(as::Section::Rodata);
   for (size_t i = 0; const auto &str : m_ir.strings) {
     m_dialect->label(std::format("str{}", i));

@@ -3,6 +3,7 @@
 namespace x86_64 {
 void Codegen::emit_op(const ir::Function &fn, const ir::Op &op)
 {
+  (void)fn;
   std::visit(overloaded{
     [&](const ir::None   &v) {},
     [&](const ir::Load   &v) {},
@@ -47,9 +48,10 @@ void Codegen::load_to_reg(const Reg &reg, const ir::Operand &o)
   std::string_view op;
 
   switch (o.type) {
-  case ir::OperandType::Imm: op = "mov"; break;
+  case ir::OperandType::Imm:
+  case ir::OperandType::Reg:
+    op = "mov"; break;
   case ir::OperandType::Str: op = "lea"; break;
-  case ir::OperandType::Reg: op = "mov"; break;
   case ir::OperandType::Global: todo("load global to register, eff: name");
   case ir::OperandType::Slot:   todo("load slot to register, eff: idx");
   case ir::OperandType::Label:  todo("load label to register, eff: name");
@@ -71,7 +73,7 @@ void Codegen::gen_func_prolog(const ir::Function &fn)
   if (m_abi->alignment == 16) {
     bytes = (nlocal * 8 + 15) & ~15; // round 16
   } else todo("stack alignment is not 16 bytes");
-  line("sub rsp, {}", bytes);
+  if (bytes) line("sub rsp, {}", bytes);
 
   for (size_t i = 0; i < nreg_params; i++)
     line("mov qword [rbp - {}], {}", 8 * (i + 1), m_abi->int_args[i]);

@@ -3,39 +3,37 @@
 #include "codegen.hpp"
 
 namespace x86_64 {
-enum class Width : uint8_t { B8 = 0, B16, B32, B64, Count };
-enum class Class : uint8_t { Gpr /* General Purpose Register */ = 0, Xmm, Count };
 
 struct Reg {
   uint16_t id = 0;
-  Width width = Width::B64;
-  Class cls = Class::Gpr;
+  as::Width width = as::Width::B64;
+  as::Class cls = as::Class::Gpr;
   bool is_virtual = false; // for register allocations in future
 
   Reg() {}
 
-  constexpr Reg(uint16_t id, Width w, Class c, bool virt = false)
+  constexpr Reg(uint16_t id, as::Width w, as::Class c, bool virt = false)
   : id(id), width(w), cls(c), is_virtual(virt) {}
 
   consteval Reg(const char *n) {
     std::string_view name = n;
     for (uint16_t i = 0; i < std::size(k_gpr); ++i) {
-      for (uint8_t w = 0; w < size_t(Width::Count); ++w) {
+      for (uint8_t w = 0; w < size_t(as::Width::Count); ++w) {
         if (k_gpr[i][w] == name) {
-          id = i; width = Width(w); cls = Class::Gpr; return;
+          id = i; width = as::Width(w); cls = as::Class::Gpr; return;
         }
       }
     }
     for (uint16_t i = 0; i < std::size(k_xmm); ++i) {
       if (k_xmm[i] == name) {
-        id = i; cls = Class::Xmm; return;
+        id = i; cls = as::Class::Xmm; return;
       }
     }
     throw "unknown register"; // it errors out in compile-time with of course bunch of meaningless messages
   }
 
   constexpr std::string_view name() const {
-    return cls == Class::Xmm ? k_xmm[id] : k_gpr[id][int(width)];
+    return cls == as::Class::Xmm ? k_xmm[id] : k_gpr[id][int(width)];
   }
 
   constexpr bool operator==(const Reg &) const = default;
@@ -45,7 +43,7 @@ struct Reg {
     "xmm8", "xmm9", "xmm10", "xmm11", "xmm12", "xmm13", "xmm14", "xmm15",
   };
 
-  static constexpr std::string_view k_gpr[][size_t(Width::Count)] = {
+  static constexpr std::string_view k_gpr[][size_t(as::Width::Count)] = {
     {"al", "ax", "eax", "rax"}, {"cl", "cx", "ecx", "rcx"},
     {"dl", "dx", "edx", "rdx"}, {"bl", "bx", "ebx", "rbx"},
     {"spl", "sp", "esp", "rsp"}, {"bpl", "bp", "ebp", "rbp"},
@@ -74,7 +72,7 @@ struct Mem {
   uint8_t scale = 1;
   int32_t disp = 0;
   std::optional<Sym> sym;
-  Width width;
+  as::Width width;
 };
 
 using Operand = std::variant<Reg, Imm, Mem, Sym, StrSym>;

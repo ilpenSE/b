@@ -20,7 +20,7 @@ ast::Program Parser::parse_program()
       }
     } else {
       report_error("expected an identifier");
-      consume();
+      synchronize(TokenType::Ident);
     }
   }
 
@@ -35,8 +35,12 @@ ast::VarDef Parser::parse_global(std::string_view name, Location loc)
     if (m_tok.type == TokenType::Number) {
       ast::Node *n = parse_primary();
       def.size = std::get<ast::Number>(*n).value;
+      delete n;
     }
-    if (!expect(TokenType::CBracket)) report_error("expected ']'");
+    if (!expect(TokenType::CBracket)) {
+      report_error("expected numerical constant or ']'");
+      return def;
+    }
   }
 
   if (m_tok.type != TokenType::Semicolon) {
@@ -98,13 +102,7 @@ ast::Node *Parser::parse_stmt()
   ast::Node *e = parse_rvalue();
   if (!expect(TokenType::Semicolon)) {
     report_error("expected ';'");
-    // panic-mode, if any syntax error happens
-    // consume all tokens until a safe synchronization point
-    while (m_tok.type != TokenType::End &&
-      m_tok.type != TokenType::Semicolon &&
-      m_tok.type != TokenType::CCurly) {
-      consume();
-    }
+    synchronize(TokenType::Semicolon, TokenType::CCurly);
     expect(TokenType::Semicolon);
   }
   return e;

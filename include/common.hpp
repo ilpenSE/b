@@ -108,7 +108,7 @@ struct std::formatter<Type> : std::formatter<std::string_view> { \
 template <> \
 struct std::formatter<Type> : std::formatter<std::string> { \
   auto format(Type val, std::format_context& ctx) const \
-  { return std::format_to(ctx.out(), __VA_ARGS__); } \
+  { (void)val; return std::format_to(ctx.out(), __VA_ARGS__); } \
 };
 
 template <typename... Ts>

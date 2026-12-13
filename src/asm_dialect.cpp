@@ -47,6 +47,47 @@ void Fasm::section(Section s)
   emitln("\n{}", line);
 }
 
+void Fasm::data_int(Width w, int64_t value)
+{ indent(); emitln("{} {}", k_define[int(w)], value); }
+
+void Fasm::data_strsym(int idx)
+{ indent(); emitln("dq str{}", idx); }
+
+void Fasm::data_sym(std::string_view name)
+{ indent(); emitln("dq {}", name); }
+
+void Fasm::reserve(Width w, size_t n)
+{ indent(); emitln("{} {}", k_reserve[int(w)], n); }
+
+void Fasm::data_words(std::span<const ir::Operand> words, size_t total)
+{
+  for (size_t i = 0; i < words.size(); i += 8) {
+    indent();
+    emit("dq ");
+    for (size_t j = i; j < std::min(i + 8, words.size()); j++) {
+      if (i != j) *out += ", ";
+      const auto &o = words[j];
+      switch (o.type) {
+      case ir::OperandType::Imm: *out += std::to_string(o.imm); break;
+      case ir::OperandType::Str: *out += std::format("str{}", o.idx); break;
+      // Original B: "Initialization with a name initializes the external to the address of that name"
+      // x 1;
+      // y x; -> y holds pointer to x
+      case ir::OperandType::Global: data_sym(o.name); break;
+      //case ir::OperandType::Global: generate_global_inits(m_ir.globals.at(g.name)); break;
+      default: break;
+      }
+    }
+    *out += '\n';
+  }
+
+  // Zero initialize rest of the words
+  if (total > words.size()) {
+    indent();
+    emitln("rq {}", total - words.size());
+  }
+}
+
 void Fasm::data_bytes(const uint8_t *bytes, size_t count)
 {
   indent();

@@ -1,12 +1,16 @@
 #include "ir.hpp"
 #define DEBUG 0
 
-std::pair<ir::Module, ir::Scope> IR::generate(const ast::Program &program)
+std::pair<const ir::Module &, const ir::Scope &> IR::generate(const ast::Program &program)
 {
-  for (const ast::FunDef &fun : program.functions) define_function(fun);
+  for (const ast::FunDef &fun : program.functions)
+    m_global.symbols[fun.name] = {.type=ir::SymbolType::Function, .loc=fun.loc};
+
   for (const ast::VarDef &var : program.globals)   declare_global(var);
 
-  return {std::move(m_module), std::move(m_global)};
+  for (const ast::FunDef &fun : program.functions) define_function(fun);
+
+  return {m_module, m_global};
 }
 
 void IR::define_function(const ast::FunDef &fn)
@@ -240,7 +244,8 @@ void IR::declare_global(const ast::VarDef &vd)
     data.words = vd.values.size();
   }
 
-  m_module.globals[vd.name] = data;
+  m_global.symbols[vd.name] = {.type=ir::SymbolType::Global, .loc=vd.loc, .is_vector=data.is_vector, .size=vd.values.size()};
+  m_module.globals[vd.name] = std::move(data);
 }
 
 ir::Operand IR::lvalue_operand(ir::Function &fn, ast::Node *n)
@@ -390,7 +395,7 @@ ir::Operand IR::const_operand(const ir::Scope &scope, const ast::Node *n)
       if (s->type != ir::SymbolType::Global) {
         report_error(n->loc, "expression is not constant");
       }
-      return {.type=ir::OperandType::Global, .name=ident->name};
+      return make_imm(0);
     } else {
       report_error(n->loc, "undeclared identifier: '{}'", ident->name);
       return make_imm(0);
@@ -407,7 +412,7 @@ ir::Operand IR::make_str(const std::string &str)
   return {.type=ir::OperandType::Str, .idx=(int)m_module.strings.size() - 1};
 }
 
-std::string ir::Module::to_string(size_t indentation)
+std::string ir::Module::to_string(size_t indentation) const
 {
   std::string result;
 

@@ -236,6 +236,16 @@ class Parser {
   std::string escape_chars(Token lit);
   uint64_t pack_chars(std::string_view sv);
 
+  // panic-mode, if any syntax error happens
+  // consume all tokens until a safe synchronization point(s)
+  template <typename... Points>
+  void synchronize(Points &&...points)
+  {
+    while (m_tok.type != TokenType::End && ((m_tok.type != points) && ...)) {
+      consume();
+    }
+  }
+
   ast::FunDef parse_func(std::string_view name, Location loc);
   ast::VarDef parse_global(std::string_view name, Location loc);
   ast::Node *parse_stmt();

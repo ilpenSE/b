@@ -223,7 +223,7 @@ int main(int argc, char **argv)
     }
 
     IR irg(f);
-    auto [module, gscope] = irg.generate(program);
+    const auto &[module, gscope] = irg.generate(program);
     errcnt += irg.error_count();
     if (errcnt != 0) { ret = 1; continue; }
 
