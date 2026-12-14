@@ -4,7 +4,7 @@
 std::pair<const ir::Module &, const ir::Scope &> IR::generate(const ast::Program &program)
 {
   for (const ast::FunDef &fun : program.functions)
-    m_global.symbols[fun.name] = {.type=ir::SymbolType::Function, .loc=fun.loc};
+    m_global.symbols[fun.name] = ir::sym::Function{.loc=fun.loc};
 
   for (const ast::VarDef &var : program.globals)   declare_global(var);
 
@@ -24,7 +24,7 @@ void IR::define_function(const ast::FunDef &fn)
       report_error(loc, "duplicate parameter: '{}'", name);
       continue;
     }
-    fctx.scope.symbols[name] = {.type=ir::SymbolType::Param, .loc=loc, .slot=slot};
+    fctx.scope.symbols[name] = ir::sym::Param{.loc=loc, .slot=slot};
   }
   fctx.nparams = fn.params.size();
 
@@ -64,7 +64,7 @@ void IR::generate_stmt(ir::Function &fn, const ast::Node *stmt)
     return;
   }
 
-  std::visit(overloaded{
+  match(stmt,
     [&](const ast::Block &b){ for (const ast::Node *n : b.stmts) generate_stmt(fn, n); },
     [&](const ast::ExtrnDecl &ed){ fn.scope.add_extrn(ed); },
     [&](const ast::AutoDecl &ad){
@@ -82,8 +82,8 @@ void IR::generate_stmt(ir::Function &fn, const ast::Node *stmt)
     [&](auto){
       eprintln("add statement '{}' in function scope", to_string(stmt));
       todo();
-    },
-  }, *stmt);
+    }
+  );
 }
 
 void IR::generate_label(ir::Function &fn, const ast::Label &l, Location loc)
@@ -127,11 +127,12 @@ void IR::generate_caselabel(ir::Function &fn, const ast::CaseLabel &s, Location 
   }
   auto &sc = fn.switches.back();
 
-  if (!is_one_of<ast::Number, ast::Char>(*s.value)) {
-    report_error(loc, "case expression should be constant");
+  if (!holds_one_of<ast::Number, ast::Char>(*s.value)) {
+    report_error(loc, "case only accepts constants (number or char literal)");
     return;
   }
-  int64_t v = const_operand(fn.scope, s.value).imm;
+
+  auto v = std::get<ir::operand::Imm>(const_operand(fn.scope, s.value)).imm;
   if (sc.cases.contains(v)) {
     report_error(loc, "duplicate case");
     return;
@@ -236,122 +237,116 @@ void IR::declare_global(const ast::VarDef &vd)
   if (!vd.is_vector) { // x
     data.words = std::max<int>(1, vd.values.size());
   } else if (vd.size) { // x[NUMBER]
-    data.words = *vd.size + 1; // Original B: v[n] means v has n + 1 words
+    data.words = *vd.size;
     if (vd.values.size() > data.words) {
       report_error(vd.loc, "too many initializers ({}) for vector with explicit size: {}", vd.values.size(), data.words);
+      data.words = vd.values.size();
     }
   } else { // x[]
     data.words = vd.values.size();
   }
 
-  m_global.symbols[vd.name] = {.type=ir::SymbolType::Global, .loc=vd.loc, .is_vector=data.is_vector, .size=vd.values.size()};
+  m_global.symbols[vd.name] = ir::sym::Global{.loc=vd.loc, .is_vector=data.is_vector, .size=data.words};
   m_module.globals[vd.name] = std::move(data);
 }
 
 ir::Operand IR::lvalue_operand(ir::Function &fn, ast::Node *n)
 {
-  ir::Operand ret = make_imm(0);
-  std::visit(overloaded{
+  return match(n,
     [&](ast::Name id){
       auto s = fn.scope.lookup(id.name);
       if (!s) {
         report_error(n->loc, "undeclared identifier: '{}'", id.name);
-        return;
+        return make_imm(0);
       }
 
-      switch (s->type) {
-      case ir::SymbolType::Auto:
-      case ir::SymbolType::Param:
-        ret = {.type=ir::OperandType::Slot, .idx=s->slot};
-        break;
-      case ir::SymbolType::Global:
-        ret = {.type=ir::OperandType::Global, .name=id.name};
-        break;
-      case ir::SymbolType::Extrn: {
-        auto g = m_global.lookup(id.name);
-        if (g && g->type == ir::SymbolType::Global) {
-          ret = {.type=ir::OperandType::Global, .name=id.name};
-        } else ret = {.type=ir::OperandType::Label, .name=id.name};
-      } break;
-      case ir::SymbolType::Function: {
-        report_error(n->loc, "cannot take lvalue of function: '{}'", id.name);
-      } break;
-      }
-    },
-    [&](ast::Deref d){
-      ret = expr_operand(fn, d.operand);
-    },
-    [&](auto){
-      report_error(n->loc, "lvalue required");
-    },
-  }, *n);
-
-  return ret;
+       return match<ir::Operand>(*s,
+         [&](const ir::sym::Auto  &v)  { return ir::operand::Slt{v.slot}; },
+         [&](const ir::sym::Param &v)  { return ir::operand::Slt{v.slot}; },
+         [&](const ir::sym::Global &v) { return ir::operand::Glb{id.name}; },
+         [&](const ir::sym::Extrn &v) -> ir::Operand {
+           auto g = m_global.lookup(id.name);
+           if (g && std::holds_alternative<ir::sym::Global>(*g)) {
+             return ir::operand::Glb{id.name};
+           } else return ir::operand::Lbl{id.name};
+         },
+         [&](const ir::sym::Function &){
+           report_error(n->loc, "cannot take lvalue of function: '{}'", id.name);
+           return make_imm(0);
+         }
+       );
+     },
+     [&](ast::Deref d){
+       return expr_operand(fn, d.operand);
+     },
+     [&](auto){
+       report_error(n->loc, "lvalue required");
+       return make_imm(0);
+     }
+    );
 }
 
 ir::Operand IR::expr_operand(ir::Function &fn, const ast::Node *n)
 {
-  ir::Operand r;
-  std::visit(overloaded{
+  return match(n,
     [&](const ast::FunCall &fc){
       std::vector<ir::Operand> args;
       for (const ast::Node *n : fc.args) {
         args.push_back(expr_operand(fn, n));
       }
-
       if (!std::holds_alternative<ast::Name>(*fc.callee)) {
         report_error(fc.callee->loc, "only functions can be called");
-        return;
+        return make_imm(0);
       }
-      ir::Operand callee = {.type=ir::OperandType::Label, .name=std::get<ast::Name>(*fc.callee).name};
+      ir::Operand callee = ir::operand::Lbl{std::get<ast::Name>(*fc.callee).name};
 
-      r = emit_func(fn, callee, std::move(args));
+      return emit_func(fn, callee, std::move(args));
     },
     [&](const ast::Ternary &t){
-      ir::Operand slot = {.type=ir::OperandType::Slot, .idx=fn.nslots++};
+      ir::Operand slot = ir::operand::Slt{fn.nslots++};
       generate_ternary(fn, t, slot);
-      r = emit_load(fn, slot);
+      return emit_load(fn, slot);
     },
     [&](const ast::Unary &u){
       auto operand = expr_operand(fn, u.operand);
-      r = emit_unary(fn, ir::unary_op_of(u.op), operand);
+      return emit_unary(fn, ir::unary_op_of(u.op), operand);
     },
     [&](const ast::BinOp &bo){
       auto lhs = expr_operand(fn, bo.lhs);
       auto rhs = expr_operand(fn, bo.rhs);
 
-      r = emit_binop(fn, ir::binop_of(bo.op), lhs, rhs);
+      return emit_binop(fn, ir::binop_of(bo.op), lhs, rhs);
     },
     [&](const ast::IncDec &id){
       auto loc = lvalue_operand(fn, id.value);
       ir::Operand old = emit_load(fn, loc);
       ir::Operand neu = emit_binop(fn, ir::binop_of(id.op), old, make_imm(1));
       emit_store(fn, loc, neu);
-      r = id.prefix ? neu : old;
+      return id.prefix ? neu : old;
     },
     [&](const ast::Assign &as){
       auto lhs = lvalue_operand(fn, as.target);
 
-      ir::Operand val;
-      if (as.op == TokenType::Eq) {
-        val = expr_operand(fn, as.value);
-      } else {
-        auto old = emit_load(fn, lhs);
-        ir::Operand rhs = expr_operand(fn, as.value);
-        val = emit_binop(fn, ir::binop_of(as.op), old, rhs);
-      }
+    ir::Operand val;
+    if (as.op == TokenType::Eq) {
+      val = expr_operand(fn, as.value);
+    } else {
+      auto old = emit_load(fn, lhs);
+      ir::Operand rhs = expr_operand(fn, as.value);
+      val = emit_binop(fn, ir::binop_of(as.op), old, rhs);
+    }
 
       emit_store(fn, lhs, val);
-      r = val;
+      return val;
     },
     [&](ast::Deref d){
-      r = emit_load(fn, expr_operand(fn, d.operand));
+      return emit_load(fn, expr_operand(fn, d.operand));
     },
     [&](ast::AddrOf ao){
       ir::Operand loc = lvalue_operand(fn, ao.operand);
-      if (loc.type == ir::OperandType::Slot || loc.type == ir::OperandType::Global) {
-        r = emit_addrof(fn, loc);
-      } else r = loc;
+      if (holds_one_of<ir::operand::Slt, ir::operand::Glb>(loc)) {
+        return emit_addrof(fn, loc);
+      } else return loc;
     },
     [&](ast::Name ident){
       auto name = ident.name;
@@ -359,57 +354,66 @@ ir::Operand IR::expr_operand(ir::Function &fn, const ast::Node *n)
       auto s = fn.scope.lookup(name);
       if (!s) {
         report_error(n->loc, "undeclared identifier: '{}'", name);
-        return;
+        return make_imm(0);
       }
 
-      switch(s->type) {
-      case ir::SymbolType::Extrn:
-      case ir::SymbolType::Function: r = {.type=ir::OperandType::Label, .name=name}; break;
-      case ir::SymbolType::Auto:
-      case ir::SymbolType::Param: {
-        ir::Operand slot = {.type=ir::OperandType::Slot, .idx=s->slot};
-        if (s->is_vector) r = emit_addrof(fn, slot);
-        else r = emit_load(fn, slot);
-      } break;
-      case ir::SymbolType::Global: {
-        ir::Operand g = {.type=ir::OperandType::Global, .name=name};
-        r = s->is_vector ? g : emit_load(fn, g);
-      } break;
-      }
+      return match<ir::Operand>(*s,
+        [&](const one_of<ir::sym::Extrn, ir::sym::Function> auto &) {
+          return ir::operand::Lbl{name};
+        },
+        [&](const ir::sym::Auto &v) {
+          ir::Operand slot = ir::operand::Slt{v.slot};
+          if (v.size) return emit_addrof(fn, slot);
+          else return emit_load(fn, slot);
+        },
+        [&](const ir::sym::Param &v) {
+          ir::Operand slot = ir::operand::Slt{v.slot};
+          return emit_load(fn, slot);
+        },
+        [&](const ir::sym::Global &v) {
+          ir::Operand g = ir::operand::Glb{name};
+          return v.is_vector ? g : emit_load(fn, g);
+        }
+      );
     },
     [&](auto){
-      r = const_operand(fn.scope, n);
-    },
-  }, *n);
-  return r;
+      return const_operand(fn.scope, n);
+    }
+  );
 }
 
 ir::Operand IR::const_operand(const ir::Scope &scope, const ast::Node *n)
 {
-  if (auto *num   = std::get_if<ast::Number>(n)) return make_imm(num->value);
-  if (auto *ch    = std::get_if<ast::Char>(n))   return make_imm(ch->value);
-  if (auto *str   = std::get_if<ast::String>(n)) return make_str(str->value);
-  if (auto *ident = std::get_if<ast::Name>(n)) {
-    auto s = scope.lookup(ident->name);
-    if (s) {
-      if (s->type != ir::SymbolType::Global) {
-        report_error(n->loc, "expression is not constant");
+  return match(n,
+    [&](ast::Number num)        { return make_imm(num.value); },
+    [&](ast::Char ch)           { return make_imm(ch.value); },
+    [&](const ast::String &str) { return make_str(str.value); },
+    [&](ast::Name ident) -> ir::Operand {
+      auto name = ident.name;
+      auto s = scope.lookup(name);
+      if (s) {
+        if (std::holds_alternative<ir::sym::Global>(*s)) {
+          report_error(n->loc, "expression is not constant");
+          return make_imm(0);
+        }
+        return ir::operand::Glb{name};
+      } else {
+        report_error(n->loc, "undeclared identifier: '{}'", name);
+        return make_imm(0);
       }
-      return make_imm(0);
-    } else {
-      report_error(n->loc, "undeclared identifier: '{}'", ident->name);
+    },
+    [&](const auto &) {
+      report_error(n->loc, "must be constant");
       return make_imm(0);
     }
-  }
-  report_error(n->loc, "must be constant");
-  return make_imm(0);
+  );
 }
 
 ir::Operand IR::make_str(const std::string &str)
 {
   // TODO: String interning here
   m_module.strings.push_back(str);
-  return {.type=ir::OperandType::Str, .idx=(int)m_module.strings.size() - 1};
+  return ir::operand::Str{(int)m_module.strings.size() - 1};
 }
 
 std::string ir::Module::to_string(size_t indentation) const
@@ -460,7 +464,7 @@ std::string ir::Module::to_string(size_t indentation) const
         };
         auto append_op = [&](const Operand &o){ append_str(o.to_string()); };
 
-        std::visit(overloaded{
+        match(op,
           [&](const None   &v) {},
           [&](const Load   &v) { append_op(v.dst); append_op(v.src); },
           [&](const Store  &v) { append_op(v.dst); append_op(v.src); },
@@ -479,8 +483,8 @@ std::string ir::Module::to_string(size_t indentation) const
           [&](const Unary  &v) {
             append_str(ir::to_string(v.type));
             append_op(v.dst); append_op(v.value);
-          },
-        }, op);
+          }
+        );
 
         result += ")\n";
       }

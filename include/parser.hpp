@@ -101,7 +101,7 @@ AST_NODES
 
 struct AutoVar {
   std::string_view name;
-  std::optional<int64_t> size; // nullopt: single word, value: size of vector
+  std::optional<size_t> size; // nullopt: single word, value: size of vector
   Location loc;
 };
 
@@ -130,8 +130,8 @@ struct Program {
   ~Program();
 };
 
-using NodeVariant = std::variant<
-  std::monostate
+using NodeVariant = variant_tail<
+  void
   #define X(StName, ...) , StName
   AST_NODES
   #undef X
@@ -172,20 +172,21 @@ AST_NODES
 
 constexpr bool is_lvalue(const Node *node)
 {
-  return node && is_one_of<Name, Deref>(*node);
+  return node && holds_one_of<Name, Deref>(*node);
 }
 
 constexpr bool is_expr(const Node *n)
 {
-  return std::visit([](const auto &v){
-    using T = std::decay_t<decltype(v)>;
-    return std::is_same_v<T, Number> || std::is_same_v<T, String> ||
-           std::is_same_v<T, Char>   || std::is_same_v<T, Name>   ||
-           std::is_same_v<T, BinOp>  || std::is_same_v<T, Unary>  ||
-           std::is_same_v<T, Ternary>|| std::is_same_v<T, Assign> ||
-           std::is_same_v<T, IncDec> || std::is_same_v<T, Deref>  ||
-           std::is_same_v<T, AddrOf> || std::is_same_v<T, FunCall>;
-  }, *n);
+  return match(n,
+               [&](const one_of<
+                 Number,  String,
+                 Char,    Name,
+                 BinOp,   Unary,
+                 Ternary, Assign,
+                 IncDec,  Deref,
+                 AddrOf,  FunCall
+                 > auto &){ return true; },
+  [&](const auto &){ return false; });
 }
 } // namespace ast
 

@@ -67,16 +67,18 @@ void Fasm::data_words(std::span<const ir::Operand> words, size_t total)
     for (size_t j = i; j < std::min(i + 8, words.size()); j++) {
       if (i != j) *out += ", ";
       const auto &o = words[j];
-      switch (o.type) {
-      case ir::OperandType::Imm: *out += std::to_string(o.imm); break;
-      case ir::OperandType::Str: *out += std::format("str{}", o.idx); break;
-      // Original B: "Initialization with a name initializes the external to the address of that name"
-      // x 1;
-      // y x; -> y holds pointer to x
-      case ir::OperandType::Global: data_sym(o.name); break;
-      //case ir::OperandType::Global: generate_global_inits(m_ir.globals.at(g.name)); break;
-      default: break;
-      }
+
+      match(o,
+        [&](ir::operand::Imm v){ format_append(*out, "{}", v.imm); },
+        [&](ir::operand::Str v){ format_append(*out, "str{}", v.idx); },
+        [&](ir::operand::Glb v) {
+          // Original B: "Initialization with a name initializes the external to the address of that name"
+          // x 1;
+          // y x; -> y holds pointer to x
+          data_sym(v.name);
+        },
+        [&](const auto&){}
+      );
     }
     *out += '\n';
   }

@@ -307,7 +307,7 @@ void dumper(const ast::Node *n, std::string &out, int depth)
   indent(out, depth);
   if (!n) { out += "<null>\n"; return; }
 
-  std::visit(overloaded{
+  match(n,
     [&](const ast::Unary &unary) {
       format_append(out, "Unary {} ({})\n", op_text(unary.op), unary.op);
       dumper(unary.operand, out, depth + 1);
@@ -411,6 +411,6 @@ void dumper(const ast::Node *n, std::string &out, int depth)
     [&](const ast::Name &n)   { format_append(out, "Name {}\n", n.name); },
     [&](const ast::Number &n) { format_append(out, "Number {}\n", n.value); },
     [&](const ast::Char &c)   { format_append(out, "Char 0x{:x}\n", c.value); },
-    [&](const ast::String &s) { format_append(out, "String \"{}\"\n", s.value); },
-  }, *n);
+    [&](const ast::String &s) { format_append(out, "String \"{}\"\n", s.value); }
+  );
 }

@@ -7,10 +7,10 @@ std::string Codegen::generate()
   // External symbols
   for (const auto &[_, fn] : m_ir.functions) {
     for (const auto &[name, sym] : fn.scope.symbols) {
-      switch (sym.type) {
-      case ir::SymbolType::Extrn: m_dialect->extrn(name); break;
-      default: break;
-      }
+      match(sym,
+        [&](ir::sym::Extrn){ m_dialect->extrn(name); },
+        [&](const auto &){}
+      );
     }
   }
 

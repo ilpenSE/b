@@ -133,7 +133,7 @@ ast::Node *Parser::parse_autodecl()
 
     if (m_tok.type == TokenType::Number) {
       var.size = std::get<ast::Number>(*parse_atom()).value;
-    } else if (is_constant(m_tok.type)) {
+    } else {
       // something like auto a "hello"; legal according to BNF
       // but it's meaningless in context of B
       report_error("array size must be number");
@@ -522,36 +522,36 @@ Program::~Program()
 
 Node::~Node()
 {
-  std::visit(overloaded{
-  [&](const IfStmt     &s) {
-    delete s.cond;
-    delete s.then_body;
-    delete s.else_body;
-  },
-  [&](const ReturnStmt &s) { delete s.ret_val; },
-  [&](const Block    &s) { for (const Node *n : s.stmts) delete n; },
-  [&](const FunCall    &s) {
-    delete s.callee;
-    for (const Node *n : s.args) delete n;
-  },
-  [&](const BinOp      &s) { delete s.lhs; delete s.rhs; },
-  [&](const Unary      &s) { delete s.operand; },
-  [&](const Assign     &s) { delete s.target; delete s.value; },
-  [&](const Deref      &s) { delete s.operand; },
-  [&](const AddrOf     &s) { delete s.operand; },
-  [&](const IncDec     &s) { delete s.value; },
-  [&](const Ternary    &s) {
-    delete s.cond;
-    delete s.then_expr;
-    delete s.else_expr;
-  },
-  [&](const WhileStmt  &s) { delete s.body; delete s.cond; },
-  [&](const GotoStmt &s) { delete s.label; },
-  [&](const Label      &s) { delete s.body; },
-  [&](const SwitchStmt &s) { delete s.body; delete s.cond; },
-  [&](const CaseLabel  &s) { delete s.body; delete s.value; },
-  [&](const auto&) {},
-  }, *this);
+  match(this,
+    [&](const IfStmt     &s) {
+      delete s.cond;
+      delete s.then_body;
+      delete s.else_body;
+    },
+    [&](const ReturnStmt &s) { delete s.ret_val; },
+    [&](const Block    &s) { for (const Node *n : s.stmts) delete n; },
+    [&](const FunCall    &s) {
+      delete s.callee;
+      for (const Node *n : s.args) delete n;
+    },
+    [&](const BinOp      &s) { delete s.lhs; delete s.rhs; },
+    [&](const Unary      &s) { delete s.operand; },
+    [&](const Assign     &s) { delete s.target; delete s.value; },
+    [&](const Deref      &s) { delete s.operand; },
+    [&](const AddrOf     &s) { delete s.operand; },
+    [&](const IncDec     &s) { delete s.value; },
+    [&](const Ternary    &s) {
+      delete s.cond;
+      delete s.then_expr;
+      delete s.else_expr;
+    },
+    [&](const WhileStmt  &s) { delete s.body; delete s.cond; },
+    [&](const GotoStmt &s) { delete s.label; },
+    [&](const Label      &s) { delete s.body; },
+    [&](const SwitchStmt &s) { delete s.body; delete s.cond; },
+    [&](const CaseLabel  &s) { delete s.body; delete s.value; },
+    [&](const auto&) {}
+  );
 }
 
 } // namespace ast

@@ -7,47 +7,29 @@
 
 namespace ir {
 
-#define SYMBOL_TYPES \
-  X(Global) \
-  X(Function) \
-  X(Extrn) \
-  X(Auto) \
-  X(Param)
+#define SYMBOLS \
+  X(Global,   bool is_vector = false; size_t size; ) \
+  X(Function, ) \
+  X(Extrn,    ) \
+  X(Auto,     size_t size; int slot = -1; ) \
+  X(Param,    int slot = -1;) \
 
-enum class SymbolType {
-#define X(Enum) Enum,
-SYMBOL_TYPES
+namespace sym {
+#define X(S, ...) struct S { Location loc; __VA_ARGS__ };
+SYMBOLS
 #undef X
-};
-
-constexpr std::string_view to_string(SymbolType st)
-{
-  switch (st) {
-#define X(Enum) case SymbolType::Enum: return #Enum;
-SYMBOL_TYPES
-#undef X
-  default: return "<unknown>";
-  }
 }
-} // namespace ir
 
-SPECIALIZE_SV_FORMATTER_FOR(ir::SymbolType)
+using SymbolVariant = variant_tail<
+  void
+#define X(S, ...) , sym::S
+SYMBOLS
+#undef X
+>;
 
-namespace ir {
-struct Symbol {
-  SymbolType type;
-  Location loc;
-  bool is_vector = false;
-  std::optional<int64_t> size;
-  int slot = -1; // stack slot index for Auto/Param
-
-  std::string to_string() const {
-    if (type == SymbolType::Auto || type == SymbolType::Param) {
-      return std::format("Symbol{{.type={}, .slot={}, .loc={}}}", type, slot, loc);
-    }
-
-    return std::format("Symbol{{.type={}, .loc={}}}", type, loc);
-  }
+struct Symbol : SymbolVariant {
+  using variant::variant;
+  using variant::operator=;
 };
 
 using Symbols = std::unordered_map<std::string_view, Symbol>;
@@ -63,7 +45,7 @@ struct Scope {
         on_collision(loc, name);
         continue;
       }
-      symbols[name] = {.type=SymbolType::Extrn, .loc=loc};
+      symbols[name] = ir::sym::Extrn{.loc=loc};
     }
   }
 
@@ -80,10 +62,9 @@ struct Scope {
         continue;
       }
       if (size) {
-        symbols[name] = {.type=SymbolType::Auto, .loc=loc, .is_vector=true, .size=*size + 1, .slot=nslots};
-        nslots += *size + 1;
-      } else
-        symbols[name] = {.type=SymbolType::Auto, .loc=loc, .slot=nslots++};
+        symbols[name] = ir::sym::Auto{.loc=loc, .size=*size, .slot=nslots};
+        nslots += *size;
+      } else symbols[name] = ir::sym::Auto{.loc=loc, .slot=nslots++};
     }
   }
 
@@ -100,58 +81,40 @@ struct Scope {
   }
 };
 
-#define OPERAND_TYPES \
-  X(Reg) \
-  X(Imm) \
-  X(Global) \
-  X(Slot) \
-  X(Str) \
-  X(Label) \
-  X(Block)
+using BlockIdx = int;
 
-enum class OperandType {
-#define X(Enum) Enum,
-OPERAND_TYPES
-#undef X
-};
+#define OPERANDS \
+  X(Reg, int idx = 0; ) \
+  X(Imm, int64_t imm = 0; ) \
+  X(Glb, std::string_view name{}; ) \
+  X(Slt, int idx = 0; ) \
+  X(Str, int idx = 0; ) \
+  X(Lbl, std::string_view name{}; ) \
+  X(Blk, BlockIdx idx = 0; ) \
 
-constexpr std::string_view to_string(OperandType ot)
-{
-  switch (ot) {
-#define X(Enum) case OperandType::Enum: return #Enum;
-OPERAND_TYPES
+namespace operand {
+#define X(S, ...) struct S { __VA_ARGS__ };
+OPERANDS
 #undef X
-  default: return "<unknown>";
-  }
 }
 
-struct Operand {
-  OperandType type{};
-  int64_t imm = 0;
-  std::string_view name{};
-  int idx = 0;
+using OperandVariant = variant_tail<
+  void
+  #define X(S, ...) , operand::S
+  OPERANDS
+  #undef X
+>;
 
-  std::string to_string() const
-  {
-    return std::format("{}({})", ir::to_string(type), effective_field());
-  }
+struct Operand : OperandVariant {
+  using variant::variant;
+  using variant::operator=;
 
-  constexpr std::string effective_field() const
-  {
-    switch (type) {
-    case OperandType::Reg:
-      return std::format("{}", idx);
-    case OperandType::Imm:
-      return std::format("{}", imm);
-    case OperandType::Global:
-    case OperandType::Label:
-      return std::format("{}", name);
-    case OperandType::Block:
-    case OperandType::Str:
-    case OperandType::Slot:
-      return std::format("{}", idx);
-    default: return "<unknown>";
-    }
+  std::string to_string() const {
+    return match(this,
+      [&](const one_of<ir::operand::Glb, ir::operand::Lbl> auto &v) { return std::string(v.name); },
+      [&](const ir::operand::Imm &v) { return std::format("{}", v.imm); },
+      [&](const auto &v) { return std::format("{}", v.idx); }
+    );
   }
 };
 
@@ -232,8 +195,8 @@ BINOPS
 OPS
 #undef X
 
-using OpVariant = std::variant<
-  std::monostate
+using OpVariant = variant_tail<
+  void
   #define X(StName, ...) , StName
   OPS
   #undef X
@@ -327,7 +290,6 @@ struct Block {
   std::string_view label{};
   std::vector<Op> ops{};
 };
-using BlockIdx = size_t;
 
 struct Label {
   BlockIdx block;
@@ -365,7 +327,7 @@ struct Function {
   {
     auto &ops = blocks[idx].ops;
     if (ops.empty()) return false;
-    return is_one_of<Jmp, Br, Ret>(ops.back());
+    return holds_one_of<Jmp, Br, Ret>(ops.back());
   }
   bool is_terminated() { return is_terminated(current_block); }
 
@@ -395,8 +357,6 @@ struct Module {
   std::string to_string(size_t indent = 4) const;
 };
 } // namespace ir
-
-SPECIALIZE_STR_FORMATTER_FOR_STRUCT(ir::Symbol)
 
 class IR {
   const File &m_tu;
@@ -449,14 +409,14 @@ class IR {
   // Makers for operand
   ir::Operand make_str(const std::string &str);
   ir::Operand make_block(int idx)
-  { return {.type=ir::OperandType::Block, .idx=idx}; }
+  { return ir::operand::Blk{idx}; }
 
   ir::Operand const_operand(const ir::Scope &scope, const ast::Node *n);
   ir::Operand expr_operand(ir::Function &fn, const ast::Node *n);
   ir::Operand lvalue_operand(ir::Function &fn, ast::Node *n);
 
   ir::Operand new_reg(ir::Function &fn)
-  { return {.type=ir::OperandType::Reg, .idx=fn.next_reg++}; }
+  { return ir::operand::Reg{fn.next_reg++}; }
 
   ir::Operand emit_binop(ir::Function &fn, ir::BinOp op, const ir::Operand &lhs, const ir::Operand &rhs)
   {
@@ -544,7 +504,7 @@ public:
   IR(const File &f) : m_tu(f) {}
 
   static ir::Operand make_imm(int64_t val) {
-    return ir::Operand{.type=ir::OperandType::Imm, .imm=val};
+    return ir::operand::Imm{val};
   }
 
   auto error_count() { return m_nerr; }

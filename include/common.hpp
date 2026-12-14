@@ -5,7 +5,7 @@
 #include <cstdlib>
 #include <vector>
 #include <source_location>
-#include <span>
+#include <concepts>
 
 #define ARCHS \
   X(X86_64, "x86_64") \
@@ -77,9 +77,30 @@ struct Target {
 // simple wrapper for std::visit because STL doesnt provide useful shit
 template<class... Ts> struct overloaded : Ts... {
   using Ts::operator()...;
-  void operator()(std::monostate) const {}
 };
 template<class... Ts> overloaded(Ts...) -> overloaded<Ts...>;
+
+// Simple wrapper around std::visit with overloaded structure
+struct deduce {};
+template <class R = deduce, class V, class... Fs>
+constexpr auto match(V &&v, Fs &&...fs)
+{
+  overloaded f{std::forward<Fs>(fs)...};
+  if constexpr (std::is_same_v<R, deduce>) return std::visit(std::move(f), std::forward<V>(v));
+  else return std::visit<R>(std::move(f), std::forward<V>(v));
+}
+
+template<class R = deduce, class V, class... Fs>
+constexpr auto match(V *v, Fs &&...fs) {
+  return match<R>(*v, std::forward<Fs>(fs)...);
+}
+
+template<class T, class... Us>
+concept one_of = (std::same_as<T, Us> || ...);
+
+// Ignores first argument to have trailing commas
+template<class Dummy, class... Ts>
+using variant_tail = std::variant<Ts...>;
 
 // Automatic std::format wrappers because standart ones are so fucking verbose
 // Whoever came up with this idea should hang themselves.
@@ -112,7 +133,7 @@ struct std::formatter<Type> : std::formatter<std::string> { \
 };
 
 template <typename... Ts>
-constexpr bool is_one_of(const auto &n) // abbreviated function template
+constexpr bool holds_one_of(const auto &n) // abbreviated function template
 {
   return (std::holds_alternative<Ts>(n) || ...);
 }
@@ -231,15 +252,19 @@ inline void log_err(std::format_string<Args...> fmt, Args &&... args)
 }
 
 // Todo, panic and unreachable functions with horrible syntax of Slop++
+struct Never {
+  template<class T> operator T() const { std::abort(); }
+};
+
 [[noreturn]]
-inline void todo(std::string_view msg = "", std::source_location loc = std::source_location::current())
+inline Never todo(std::string_view msg = "", std::source_location loc = std::source_location::current())
 {
   eprintln("{}:{}:{}: TODO: {}{}{}", loc.file_name(), loc.line(), loc.column(), loc.function_name(), (msg == "" ? "" : ": "), msg);
   std::exit(31);
 }
 
 [[noreturn]]
-inline void unreachable(std::string_view msg = "", std::source_location loc = std::source_location::current())
+inline Never unreachable(std::string_view msg = "", std::source_location loc = std::source_location::current())
 {
   eprintln("{}:{}:{}: UNREACHABLE: {}{}{}", loc.file_name(), loc.line(), loc.column(), loc.function_name(), (msg == "" ? "" : ": "), msg);
 #if defined(_MSC_VER) && !defined(__clang__) // MSVC
@@ -251,7 +276,7 @@ inline void unreachable(std::string_view msg = "", std::source_location loc = st
 
 template <typename... Args>
 [[noreturn]]
-inline void panic(std::format_string<Args...> fmt, Args &&...args)
+inline Never panic(std::format_string<Args...> fmt, Args &&...args)
 {
   eprint(BASH_RED "fatal" BASH_RESET ": ");
   eprintln(fmt, std::forward<Args>(args)...);
@@ -260,7 +285,7 @@ inline void panic(std::format_string<Args...> fmt, Args &&...args)
 }
 
 [[noreturn]]
-inline void panic()
+inline Never panic()
 {
   eprintln("compilation terminated.");
   std::exit(1);

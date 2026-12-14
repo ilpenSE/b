@@ -154,6 +154,6 @@ template <>
 struct std::formatter<x86_64::Operand> : std::formatter<std::string> {
   auto format(const x86_64::Operand &val, std::format_context& ctx) const
   {
-    return std::visit([&](const auto &v) { return std::format_to(ctx.out(), "{}", v); }, val);
+    return match(val, [&](const auto &v) { return std::format_to(ctx.out(), "{}", v); });
   }
 };
