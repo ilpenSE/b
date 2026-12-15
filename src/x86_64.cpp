@@ -1,41 +1,53 @@
 #include "x86_64.hpp"
 
 namespace x86_64 {
+
 void Codegen::emit_op(const ir::Function &fn, const ir::Op &op)
 {
   (void)fn;
   match(op,
         [&](const ir::None   &v) {},
         [&](const ir::Load   &v) {
-          auto it = std::get_if<ir::operand::Reg>(&v.dst);
-          if (!it) unreachable();
-          Operand dst_operand = operand_ir2asm(*it);
-          if (auto it = std::get_if<Reg>(&dst_operand); it) load_to_reg(*it, v.src);
-          else if (auto it = std::get_if<Mem>(&dst_operand); it) todo("load to mem");
-          else unreachable();
+          mov(operand_ir2asm(v.dst), operand_ir2asm(v.src));
         },
-        [&](const ir::Store  &v) {},
+        [&](const ir::Store  &v) {
+          mov(operand_ir2asm(v.dst), operand_ir2asm(v.src));
+        },
         [&](const ir::Ret    &v) {
           load_to_reg(m_abi->ret, v.value);
         },
-        [&](const ir::AddrOf &v) {},
-        [&](const ir::Jmp    &v) {},
-        [&](const ir::Br     &v) {},
+        [&](const ir::AddrOf &v) { todo("AddrOf"); },
+        [&](const ir::Jmp    &v) { todo("Jmp"); },
+        [&](const ir::Br     &v) { todo("Br"); },
         [&](const ir::Call   &v) {
           if (!holds_one_of<ir::operand::Lbl>(v.callee)) return;
 
-          for (size_t i = 0; const auto &a : v.args) {
-            Reg reg;
-            if (i >= m_abi->int_args.size()) todo("allocate args on stack");
-            else reg = m_abi->int_args[i];
-            load_to_reg(reg, a);
-            i++;
+          auto nregs = m_abi->int_args.size();
+          for (size_t i = nregs; i < v.args.size(); i++) {
+            mov(Mem{.base=rsp, .disp=int32_t(m_abi->shadow_space + 8 * (i - nregs))}, operand_ir2asm(v.args[i]));
           }
+
+          for (size_t i = 0; i < std::min(nregs, v.args.size()); i++) {
+            load_to_reg(m_abi->int_args[i], v.args[i]);
+          }
+
           line("call {}", std::get<ir::operand::Lbl>(v.callee).name);
+          // TODO: Make this more efficient by modifying register allocator
+          mov(operand_ir2asm(v.retval), m_abi->ret);
         },
-        [&](const ir::Binary &v) {},
-        [&](const ir::Unary  &v) {}
+        [&](const ir::Binary &v) { todo("Binary"); },
+        [&](const ir::Unary  &v) { todo("Unary"); }
        );
+}
+
+void Codegen::mov(const Operand &dst, const Operand &src)
+{
+  if (holds_one_of<Mem>(dst) && holds_one_of<Mem>(src)) { // TODO: Case for big imms
+    m_dialect->mov(m_abi->scratch, src);
+    m_dialect->mov(dst, m_abi->scratch);
+  } else {
+    m_dialect->mov(dst, src);
+  }
 }
 
 Operand Codegen::operand_ir2asm(const ir::Operand &o)
@@ -45,7 +57,7 @@ Operand Codegen::operand_ir2asm(const ir::Operand &o)
      [&](ir::operand::Imm v){ return Imm{v.imm}; },
      [&](ir::operand::Str v){ return StrSym{v.idx}; },
      [&](ir::operand::Glb v){ return GlbSym{v.name}; },
-     [&](ir::operand::Slt v){ return todo("convert Slt to asm operand"); },
+     [&](ir::operand::Slt v){ return Mem{.base=rbp, .disp=-int32_t(sf.slot_offset(v.idx))}; },
      [&](ir::operand::Lbl v){ return todo("convert Lbl to asm operand"); },
      [&](ir::operand::Reg v){ return m_regmap[v.idx]; },
      [&](ir::operand::Blk v){ return todo("convert Blk to asm operand"); },
@@ -58,13 +70,12 @@ void Codegen::load_to_reg(const Reg &reg, const ir::Operand &o)
   if (holds_one_of<ir::operand::Blk>(o)) return;
 
   auto op = match<std::string_view>(o,
-                                   [&](one_of<ir::operand::Reg, ir::operand::Imm> auto) { return "mov"; },
-                                   [&](ir::operand::Str){ return "lea"; },
-                                   [&](ir::operand::Glb) { return "mov"; },
-                                   [&](ir::operand::Slt) { return todo("load Slt to register"); },
-                                   [&](ir::operand::Lbl) { return todo("load Lbl to register"); },
-                                   [&](ir::operand::Blk) { return unreachable(); }
-                                 );
+    [&](one_of<ir::operand::Reg, ir::operand::Imm, ir::operand::Glb, ir::operand::Slt> auto)
+      { return "mov"; },
+    [&](ir::operand::Str){ return "lea"; },
+    [&](ir::operand::Lbl) { return todo("load Lbl to register"); },
+    [&](ir::operand::Blk) { return unreachable(); }
+  );
 
   line("{} {}, {}", op, reg, operand_ir2asm(o));
 }
@@ -105,7 +116,7 @@ void Codegen::gen_func_prolog(const ir::Function &fn)
   if (frame_size) line("sub rsp, {}", frame_size);
 
   for (size_t i = 0; i < sf.params_count; i++)
-    line("mov qword [rbp - {}], {}", sf.param_offset(i), m_abi->int_args[i]);
+    line("mov qword [rbp - {}], {}", sf.slot_offset(i), m_abi->int_args[i]);
 }
 
 void Codegen::gen_func_epilog()

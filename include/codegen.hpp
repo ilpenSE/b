@@ -7,144 +7,6 @@
 #include <numeric>
 #include <algorithm>
 
-namespace codegen {
-  template <class RegT>
-  struct ABI {
-    std::span<const RegT> int_args;
-    std::span<const RegT> callee_saved;
-    std::span<const RegT> caller_saved;
-    RegT ret; // Return value
-    size_t shadow_space; // Some weird shit only makes sense for Windows
-    size_t alignment; // Stack Alignment
-
-    bool is_callee_saved(RegT r) const
-    {
-      for (const auto &c : callee_saved) {
-        if (c == r) return true;
-      }
-      return false;
-    }
-  };
-
-  /*
-    => SystemV Stack:
-
-    ──────────────────── Higher addresses
-    ... (Stack params)
-    [rbp+16]  Stack param 1
-
-    [rbp+8]   Return address
-    [rbp]     Saved RBP
-
-    [rbp-8]   Saved RBX
-    [rbp-16]  Saved R12
-    ... (Saved registers)
-
-    [rbp-24]  Param 1 (RDI)
-    [rbp-32]  Param 2 (RSI)
-    ... (Register Params)
-
-    [rbp-40]  Local 1
-    [rbp-48]  Local 2
-    ... Locals
-
-    [rbp-56]  Spill 1
-    [rbp-64]  Spill 2
-    ... Spills
-
-    [rbp-80]  Padding
-    ──────────────────── Lower addresses
-
-    => Win64 Stack:
-
-    ──────────────────── Higher Addresses
-    ... (Stack params)
-    [rbp+48]  Stack param 1
-
-    ... (Shadow space)
-    [rbp+16]  Shadow space (32 byte on win64 abi)
-
-    [rbp+8]   Return address
-    [rbp]     Saved RBP
-
-    [rbp-8]   Saved RBX
-    [rbp-16]  Saved R12
-    ... (Saved registers)
-
-    [rbp-24]  Param 1 (RDI)
-    [rbp-32]  Param 2 (RSI)
-    ... (Register Params)
-
-    [rbp-40]  Local 1
-    [rbp-48]  Local 2
-    ... Locals
-
-    [rbp-56]  Spill 1
-    [rbp-64]  Spill 2
-    ... Spills
-
-    [rbp-80]  Padding
-
-    ... (Outgoing args)
-    [rsp+32] Outgoing arg 1
-
-    ... (Shadow space)
-    [rsp+0]   Shadow space (32 byte on win64 abi)
-    ──────────────────── Lower addresses
-   */
-  template <class RegT>
-  struct StackFrame {
-    size_t params_count; // register
-    size_t locals_count;
-    size_t stack_params_count;
-    size_t spill_count;
-    std::vector<RegT> saved_regs;
-    size_t alignment;
-
-    size_t shadow_space;
-    size_t max_stack_args;
-    size_t outgoing_size;
-    bool has_calls;
-
-    size_t raw_frame_size() const {
-      return (params_count + locals_count + spill_count) * 8 + outgoing_size;
-    }
-
-    size_t padding() const {
-      size_t used = saved_regs.size() * 8 + raw_frame_size();
-      return (alignment - used % alignment) % alignment;
-    }
-
-    size_t frame_size() const {
-      return raw_frame_size() + padding();
-    }
-
-    // rbp + offset:
-    size_t stack_param_off(size_t i) const {
-      return 16 + shadow_space + 8 * i;
-    }
-
-    // rbp - offset:
-    size_t param_offset(size_t i) const {
-      return 8 * (saved_regs.size() + i + 1);
-    }
-
-    size_t local_offset(size_t i) const {
-      return param_offset(saved_regs.size() + i);
-    }
-
-    size_t spill_offset(size_t i) const {
-      return local_offset(locals_count + i);
-    }
-  };
-
-  struct Interval {
-    int def = -1; // Location where it's defined
-    int last = -1; // Location where it's last used
-    bool crosses_call = false; // If that register crossess "call"s
-  };
-} // namespace codegen
-
 class Codegen {
 public:
   virtual ~Codegen() = default;
@@ -175,7 +37,7 @@ protected:
     auto iv = compute_intervals(fn);
     std::vector<OperandT> loc(fn.next_reg);
 
-    std::vector<RegT> free_caller(abi->caller_saved.begin(), abi->caller_saved.end());
+    std::vector<RegT> free_caller(abi->allocatable_caller.begin(), abi->allocatable_caller.end());
     std::vector<RegT> free_callee(abi->callee_saved.begin(), abi->callee_saved.end());
     std::vector<int> active;
     int spill_count = 0;
@@ -203,7 +65,8 @@ protected:
 
       if (r) {
         loc[v] = *r;
-        if (abi->is_callee_saved(*r)) sf.saved_regs.push_back(*r);
+        if (abi->is_callee_saved(*r) && std::ranges::find(sf.saved_regs, *r) == sf.saved_regs.end())
+          sf.saved_regs.push_back(*r);
         active.push_back(v);
       } else {
         loc[v] = MemT{.base=rbp, .disp = -8 * (fn.nslots + ++spill_count)};

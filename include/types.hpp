@@ -1,0 +1,405 @@
+#pragma once
+
+#include "common.hpp"
+#include <cstdint>
+#include <variant>
+#include <string_view>
+#include <string>
+#include <optional>
+#include <span>
+#include <vector>
+
+#define ARCHS \
+  X(X86_64, "x86_64") \
+  X(AARCH64, "aarch64") \
+
+#define ASSEMBLERS \
+  X(Fasm, "fasm") \
+
+#define OSES \
+  X(Linux, "linux") \
+  X(Windows, "windows") \
+  X(Darwin /*Not Supported for now*/, "darwin") \
+
+enum class Arch {
+  None,
+#define X(E, _) E,
+ARCHS
+#undef X
+  Count
+};
+
+constexpr Arch to_arch(std::string_view str)
+{
+#define X(E, S) if (str == S) return Arch::E;
+ARCHS
+#undef X
+  return Arch::None;
+}
+
+enum class Assembler {
+  None,
+#define X(E, _) E,
+ASSEMBLERS
+#undef X
+  Count
+};
+
+constexpr Assembler to_assembler(std::string_view str)
+{
+#define X(E, S) if (str == S) return Assembler::E;
+ASSEMBLERS
+#undef X
+  return Assembler::None;
+}
+
+enum class Os {
+  None,
+#define X(E, _) E,
+OSES
+#undef X
+  Count,
+};
+
+constexpr Os to_os(std::string_view str)
+{
+#define X(E, S) if (str == S) return Os::E;
+OSES
+#undef X
+  return Os::None;
+}
+
+struct Target {
+  std::string_view name;
+  Os os;
+  Arch arch;
+  std::string_view sym_prefix{}; // Darwin: '_'
+};
+
+namespace codegen {
+  template <class RegT>
+  struct ABI {
+    std::span<const RegT> int_args;
+    std::span<const RegT> callee_saved;
+    std::span<const RegT> caller_saved;
+    std::span<const RegT> allocatable_caller;
+    RegT ret; // Return value
+    RegT scratch; // Should NOT be in the pool of IR -> Reg/Mem mapper function
+    size_t shadow_space; // Some weird shit only makes sense for Windows
+    size_t alignment; // Stack Alignment
+
+    bool is_callee_saved(RegT r) const
+    {
+      for (const auto &c : callee_saved) {
+        if (c == r) return true;
+      }
+      return false;
+    }
+  };
+
+  /*
+    => SystemV Stack:
+
+    ──────────────────── Higher addresses
+    ... (Stack params)
+    [rbp+16]  Stack param 1
+
+    [rbp+8]   Return address
+    [rbp]     Saved RBP
+
+    [rbp-8]   Saved RBX
+    [rbp-16]  Saved R12
+    ... (Saved registers)
+
+    [rbp-24]  Param 1 (RDI)
+    [rbp-32]  Param 2 (RSI)
+    ... (Register Params)
+
+    [rbp-40]  Local 1
+    [rbp-48]  Local 2
+    ... Locals
+
+    [rbp-56]  Spill 1
+    [rbp-64]  Spill 2
+    ... Spills
+
+    [rbp-80]  Padding
+    ──────────────────── Lower addresses
+
+    => Win64 Stack:
+
+    ──────────────────── Higher Addresses
+    ... (Stack params)
+    [rbp+48]  Stack param 1
+
+    ... (Shadow space)
+    [rbp+16]  Shadow space (32 byte on win64 abi)
+
+    [rbp+8]   Return address
+    [rbp]     Saved RBP
+
+    [rbp-8]   Saved RBX
+    [rbp-16]  Saved R12
+    ... (Saved registers)
+
+    [rbp-24]  Param 1 (RDI)
+    [rbp-32]  Param 2 (RSI)
+    ... (Register Params)
+
+    [rbp-40]  Local 1
+    [rbp-48]  Local 2
+    ... Locals
+
+    [rbp-56]  Spill 1
+    [rbp-64]  Spill 2
+    ... Spills
+
+    [rbp-80]  Padding
+
+    ... (Outgoing args)
+    [rsp+32] Outgoing arg 1
+
+    ... (Shadow space)
+    [rsp+0]   Shadow space (32 byte on win64 abi)
+    ──────────────────── Lower addresses
+   */
+  template <class RegT>
+  struct StackFrame {
+    size_t params_count; // register
+    size_t locals_count;
+    size_t stack_params_count;
+    size_t spill_count;
+    std::vector<RegT> saved_regs;
+    size_t alignment;
+
+    size_t shadow_space;
+    size_t max_stack_args;
+    size_t outgoing_size;
+    bool has_calls;
+
+    size_t raw_frame_size() const {
+      return (params_count + locals_count + spill_count) * 8 + outgoing_size;
+    }
+
+    size_t padding() const {
+      size_t used = saved_regs.size() * 8 + raw_frame_size();
+      return (alignment - used % alignment) % alignment;
+    }
+
+    size_t frame_size() const {
+      return raw_frame_size() + padding();
+    }
+
+    // rbp + offset:
+    size_t stack_param_off(size_t i) const {
+      return 16 + shadow_space + 8 * i;
+    }
+
+    // rbp - offset:
+    size_t slot_offset(size_t i) const {
+      return 8 * (saved_regs.size() + i + 1);
+    }
+
+    size_t spill_offset(size_t i) const {
+      return slot_offset(stack_params_count + locals_count + i);
+    }
+  };
+
+  struct Interval {
+    int def = -1; // Location where it's defined
+    int last = -1; // Location where it's last used
+    bool crosses_call = false; // If that register crossess "call"s
+  };
+} // namespace codegen
+
+namespace as {
+
+enum class Section {
+  Code, Data, Rodata, Bss,
+};
+
+enum class Width : uint8_t { B8 = 0, B16, B32, B64, Count };
+
+using DataWord = std::variant<int64_t, std::string_view>;
+} // namespace as
+
+namespace x86_64 {
+struct Reg {
+  uint16_t id = 0;
+  as::Width width = as::Width::B64;
+  bool is_virtual = false; // for register allocations in future
+
+  Reg() {}
+
+  constexpr Reg(uint16_t id, as::Width w, bool virt = false)
+  : id(id), width(w), is_virtual(virt) {}
+
+  consteval Reg(const char *n) {
+    std::string_view name = n;
+    for (uint16_t i = 0; i < std::size(k_gpr); ++i) {
+      for (uint8_t w = 0; w < size_t(as::Width::Count); ++w) {
+        if (k_gpr[i][w] == name) {
+          id = i; width = as::Width(w); return;
+        }
+      }
+    }
+    throw "unknown register"; // it errors out in compile-time with of course bunch of meaningless messages
+  }
+
+  constexpr std::string_view name() const {
+    return k_gpr[id][int(width)];
+  }
+
+  constexpr bool operator==(const Reg &) const = default;
+
+  static constexpr std::string_view k_gpr[][size_t(as::Width::Count)] = {
+    {"al", "ax", "eax", "rax"}, {"cl", "cx", "ecx", "rcx"},
+    {"dl", "dx", "edx", "rdx"}, {"bl", "bx", "ebx", "rbx"},
+    {"spl", "sp", "esp", "rsp"}, {"bpl", "bp", "ebp", "rbp"},
+    {"sil", "si", "esi", "rsi"}, {"dil", "di", "edi", "rdi"},
+    {"r8b", "r8w", "r8d", "r8"}, {"r9b", "r9w", "r9d", "r9"},
+    {"r10b", "r10w", "r10d", "r10"}, {"r11b", "r11w", "r11d", "r11"},
+    {"r12b", "r12w", "r12d", "r12"}, {"r13b", "r13w", "r13d", "r13"},
+    {"r14b", "r14w", "r14d", "r14"}, {"r15b", "r15w", "r15d", "r15"},
+  };
+};
+
+struct Imm { int64_t value; };
+
+struct StrSym { int idx; };
+struct GlbSym { std::string_view name; };
+
+struct Sym {
+  std::string_view name;
+  int64_t off;
+};
+
+struct Mem {
+  std::optional<Reg> base;
+  std::optional<Reg> index;
+  uint8_t scale = 1;
+  int32_t disp = 0;
+  std::optional<Sym> sym;
+  as::Width width = as::Width::B64;
+};
+
+using Operand = std::variant<Reg, Imm, Mem, Sym, StrSym, GlbSym>;
+
+using ABI = codegen::ABI<Reg>;
+
+// SystemV
+constexpr Reg sysv_int_args[] = {"rdi", "rsi", "rdx", "rcx", "r8", "r9"};
+constexpr Reg sysv_callee_saved[] = {"rbx", "r12", "r13", "r14", "r15"};
+constexpr Reg sysv_caller_saved[] = {"rax", "rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10"};
+constexpr Reg sysv_allocatable_caller[] = {"r10"};
+
+constexpr ABI systemv_abi = {
+  .int_args = sysv_int_args,
+  .callee_saved = sysv_callee_saved,
+  .caller_saved = sysv_caller_saved,
+  .allocatable_caller = sysv_allocatable_caller,
+  .ret = "rax",
+  .scratch = "r11",
+  .shadow_space = 0,
+  .alignment = 16,
+};
+
+// Win64
+constexpr Reg win64_int_args[] = { "rcx", "rdx", "r8", "r9"};
+constexpr Reg win64_callee_saved[] = {"rbx", "rdi", "rsi", "r12", "r13", "r14", "r15"};
+constexpr Reg win64_caller_saved[] = {"rax", "rcx", "rdx", "r8", "r9", "r10"};
+constexpr Reg win64_allocatable_caller[] = {"r10"};
+
+constexpr ABI win64_abi = {
+  .int_args = win64_int_args,
+  .callee_saved = win64_callee_saved,
+  .caller_saved = win64_caller_saved,
+  .allocatable_caller = win64_allocatable_caller,
+  .ret = "rax",
+  .scratch = "r11",
+  .shadow_space = 32,
+  .alignment = 16,
+};
+
+constexpr Reg rbp = "rbp";
+constexpr Reg rsp = "rsp";
+
+constexpr const ABI *to_abi(Os os)
+{
+  switch (os) {
+  case Os::Linux: return &systemv_abi;
+  case Os::Windows: return &win64_abi;
+  case Os::Darwin: return nullptr; // TODO: ABI for MacOS
+  case Os::None: case Os::Count: break;
+  }
+  return nullptr;
+}
+
+using StackFrame = codegen::StackFrame<Reg>;
+
+} // namespace x86_64
+
+// SPECIALIZATIONS
+SPECIALIZE_FORMATTER_FOR(x86_64::Reg, "{}", val.name())
+SPECIALIZE_FORMATTER_FOR(x86_64::StrSym, "[str{}]", val.idx)
+SPECIALIZE_FORMATTER_FOR(x86_64::GlbSym, "[glob_{}]", val.name)
+SPECIALIZE_FORMATTER_FOR(x86_64::Imm, "{}", val.value)
+
+template <>
+struct std::formatter<x86_64::Sym> : std::formatter<std::string> {
+  auto format(const x86_64::Sym &sym, std::format_context &ctx) const {
+    auto out = ctx.out();
+    out = std::format_to(out, "[");
+
+    bool has_term = false;
+    auto add = [&]<typename... Args>(std::format_string<Args...> fmt, Args &&...args){
+      if (has_term) out = std::format_to(out, " + ");
+      out = std::format_to(out, fmt, std::forward<Args>(args)...);
+      has_term = true;
+    };
+
+    add("{}", sym.name);
+
+    if (sym.off) {
+      if (sym.off > 0) add("{}", sym.off);
+      else { has_term = false; add("-{}", -sym.off); }
+    }
+    return std::format_to(out, "]");
+  }
+};
+
+template <>
+struct std::formatter<x86_64::Mem> : std::formatter<std::string> {
+  auto format(const x86_64::Mem &mem, std::format_context &ctx) const {
+    auto out = ctx.out();
+    out = std::format_to(out, "[");
+
+    bool has_term = false;
+    auto add = [&]<typename... Args>(std::format_string<Args...> fmt, Args &&...args){
+      if (has_term) out = std::format_to(out, " + ");
+      out = std::format_to(out, fmt, std::forward<Args>(args)...);
+      has_term = true;
+    };
+
+    if (mem.sym) add("{}", mem.sym->name);
+    if (mem.base) add("{}", *mem.base);
+
+    if (mem.index) {
+      if (mem.scale == 1) add("{}", *mem.index);
+      else add("{} * {}", *mem.index, mem.scale);
+    }
+
+    if (mem.disp > 0) add("{}", mem.disp);
+    else if (mem.disp < 0) { has_term = false; add("-{}", -static_cast<int64_t>(mem.disp)); }
+
+    return std::format_to(out, "]");
+  }
+};
+
+template <>
+struct std::formatter<x86_64::Operand> : std::formatter<std::string> {
+  auto format(const x86_64::Operand &val, std::format_context& ctx) const
+  {
+    return match(val, [&](const auto &v) { return std::format_to(ctx.out(), "{}", v); });
+  }
+};

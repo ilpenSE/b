@@ -93,7 +93,11 @@ using BlockIdx = int;
   X(Blk, BlockIdx idx = 0; ) \
 
 namespace operand {
-#define X(S, ...) struct S { __VA_ARGS__ };
+#define X(S, ...) \
+  struct S { \
+    __VA_ARGS__ \
+    constexpr std::string_view to_string() const { return #S; } \
+  };
 OPERANDS
 #undef X
 }
@@ -111,9 +115,11 @@ struct Operand : OperandVariant {
 
   std::string to_string() const {
     return match(this,
-      [&](const one_of<ir::operand::Glb, ir::operand::Lbl> auto &v) { return std::string(v.name); },
-      [&](const ir::operand::Imm &v) { return std::format("{}", v.imm); },
-      [&](const auto &v) { return std::format("{}", v.idx); }
+      [&](const one_of<ir::operand::Lbl, ir::operand::Glb> auto &v) {
+        return std::format("{}({})", v.to_string(), v.name);
+      },
+      [&](const ir::operand::Imm &v) { return std::format("Imm({})", v.imm); },
+      [&](const auto &v) { return std::format("{}({})", v.to_string(), v.idx); }
     );
   }
 };

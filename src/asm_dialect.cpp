@@ -68,6 +68,20 @@ void Fasm::data_sym(std::string_view name)
 void Fasm::reserve(Width w, size_t n)
 { indent(); emitln("{} {}", k_reserve[int(w)], n); }
 
+std::string_view Fasm::size_prefix(Width w) const
+{ return k_size[int(w)]; }
+
+void Fasm::mov(const x86_64::Operand &dst, const x86_64::Operand &src)
+{
+  indent();
+  emit("mov ");
+  if (holds_one_of<x86_64::Mem>(dst)) {
+    auto m = std::get<x86_64::Mem>(dst);
+    emit("{} {}", size_prefix(m.width), m);
+  } else emit("{}", dst);
+  emitln(", {}", src);
+}
+
 void Fasm::data_words(std::span<const ir::Operand> words, size_t total)
 {
   for (size_t i = 0; i < words.size(); i += 8) {

@@ -7,73 +7,6 @@
 #include <source_location>
 #include <concepts>
 
-#define ARCHS \
-  X(X86_64, "x86_64") \
-  X(AARCH64, "aarch64") \
-
-#define ASSEMBLERS \
-  X(Fasm, "fasm") \
-
-#define OSES \
-  X(Linux, "linux") \
-  X(Windows, "windows") \
-  X(Darwin /*Not Supported for now*/, "darwin") \
-
-enum class Arch {
-  None,
-#define X(E, _) E,
-ARCHS
-#undef X
-  Count
-};
-
-constexpr Arch to_arch(std::string_view str)
-{
-#define X(E, S) if (str == S) return Arch::E;
-ARCHS
-#undef X
-  return Arch::None;
-}
-
-enum class Assembler {
-  None,
-#define X(E, _) E,
-ASSEMBLERS
-#undef X
-  Count
-};
-
-constexpr Assembler to_assembler(std::string_view str)
-{
-#define X(E, S) if (str == S) return Assembler::E;
-ASSEMBLERS
-#undef X
-  return Assembler::None;
-}
-
-enum class Os {
-  None,
-#define X(E, _) E,
-OSES
-#undef X
-  Count,
-};
-
-constexpr Os to_os(std::string_view str)
-{
-#define X(E, S) if (str == S) return Os::E;
-OSES
-#undef X
-  return Os::None;
-}
-
-struct Target {
-  std::string_view name;
-  Os os;
-  Arch arch;
-  std::string_view sym_prefix{}; // Darwin: '_'
-};
-
 // simple wrapper for std::visit because STL doesnt provide useful shit
 template<class... Ts> struct overloaded : Ts... {
   using Ts::operator()...;
@@ -156,6 +89,7 @@ extern bool call_cmd(const char *program, const std::vector<std::string> &args, 
 #define DEFAULT_MOVE(Type) \
   Type(Type &&) noexcept = default; \
   Type &operator=(Type &&) noexcept = default;
+
 
 struct File {
   std::string name;

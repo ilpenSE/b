@@ -1,18 +1,10 @@
 #pragma once
 #include <string>
 #include "common.hpp"
+#include "types.hpp"
 #include "ir.hpp"
 
 namespace as {
-
-enum class Section {
-  Code, Data, Rodata, Bss,
-};
-
-enum class Width : uint8_t { B8 = 0, B16, B32, B64, Count };
-
-using DataWord = std::variant<int64_t, std::string_view>;
-
 struct Dialect {
   std::string *out = nullptr;
   Os os;
@@ -30,6 +22,8 @@ struct Dialect {
   virtual void data_int(Width w, int64_t value) = 0;
   virtual void data_bytes(const uint8_t *bytes, size_t count) = 0;
   virtual void reserve(Width w, size_t n) = 0;
+  virtual std::string_view size_prefix(Width w) const = 0;
+  virtual void mov(const x86_64::Operand &dst, const x86_64::Operand &src) = 0;
 
   void indent() { out->append(4, ' '); }
 
@@ -48,6 +42,7 @@ struct Dialect {
 struct Fasm : Dialect {
   static constexpr std::string_view k_define[] = {"db", "dw", "dd", "dq"};
   static constexpr std::string_view k_reserve[] = {"rb", "rw", "rd", "rq"};
+  static constexpr std::string_view k_size[] = {"byte", "word", "dword", "qword"};
 
   void header() override;
   void section(Section s) override;
@@ -61,6 +56,8 @@ struct Fasm : Dialect {
   void data_strsym(int idx) override;
   void data_words(std::span<const ir::Operand> words, size_t total) override;
   void reserve(Width w, size_t n) override;
+  std::string_view size_prefix(Width w) const override;
+  void mov(const x86_64::Operand &dst, const x86_64::Operand &src) override;
 };
 
 } // namespace as

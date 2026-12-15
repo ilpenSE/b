@@ -132,8 +132,10 @@ ast::Node *Parser::parse_autodecl()
     consume(); // name
 
     if (m_tok.type == TokenType::Number) {
-      var.size = std::get<ast::Number>(*parse_atom()).value;
-    } else {
+      auto *n = parse_atom();
+      var.size = std::get<ast::Number>(*n).value;
+      delete n;
+    } else if (m_tok.type != TokenType::Semicolon && m_tok.type != TokenType::Comma) {
       // something like auto a "hello"; legal according to BNF
       // but it's meaningless in context of B
       report_error("array size must be number");

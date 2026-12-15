@@ -218,7 +218,7 @@ void IR::generate_return(ir::Function &fn, const ast::ReturnStmt &retstmt)
 {
   auto operand = retstmt.ret_val ? expr_operand(fn, retstmt.ret_val) : make_imm(0);
   emit_ret(fn, operand);
-  fn.set_block(fn.new_block("unreachable"));
+  fn.set_block(fn.new_block("fn.unreachable"));
 }
 
 void IR::declare_global(const ast::VarDef &vd)
@@ -359,7 +359,7 @@ ir::Operand IR::expr_operand(ir::Function &fn, const ast::Node *n)
 
       return match<ir::Operand>(*s,
         [&](const one_of<ir::sym::Extrn, ir::sym::Function> auto &) {
-          return ir::operand::Lbl{name};
+          return emit_addrof(fn, ir::operand::Lbl{name});
         },
         [&](const ir::sym::Auto &v) {
           ir::Operand slot = ir::operand::Slt{v.slot};
@@ -372,7 +372,7 @@ ir::Operand IR::expr_operand(ir::Function &fn, const ast::Node *n)
         },
         [&](const ir::sym::Global &v) {
           ir::Operand g = ir::operand::Glb{name};
-          return v.is_vector ? g : emit_load(fn, g);
+          return v.is_vector ? emit_addrof(fn, g) : emit_load(fn, g);
         }
       );
     },
@@ -443,12 +443,6 @@ std::string ir::Module::to_string(size_t indentation) const
 
   result += "\n";
   for (auto &[name, ctx] : functions) {
-#if DEBUG
-    for (auto &[name, sym] : ctx.scope.symbols) {
-      println("{}: {}", name, sym);
-    }
-#endif
-
     format_append(result, "fn {}({}):\n", name, ctx.nparams);
     for (size_t i = 0; auto &block : ctx.blocks) {
       format_append(result, "{}({}):\n", block.label, i);
@@ -490,6 +484,7 @@ std::string ir::Module::to_string(size_t indentation) const
       }
       i++;
     }
+    result += "\n";
   }
 
   result += "\nstrings:\n";

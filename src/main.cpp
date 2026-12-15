@@ -202,7 +202,7 @@ int main(int argc, char **argv)
 
   // Main loop of each file
   int ret = 0;
-  bool emit_as = p.has("-S");
+  bool link = true;
   std::vector<std::string> link_cmd{};
   for (File &f : input_files) {
     size_t errcnt = 0;
@@ -225,6 +225,8 @@ int main(int argc, char **argv)
       if (!write_entire_file(f.name, result)) {
         panic("could not write entire file: {}", f.name);
       }
+
+      link = false;
       continue;
     }
 
@@ -238,6 +240,7 @@ int main(int argc, char **argv)
       if (!write_entire_file(f.name, module.to_string())) {
         panic("could not write entire file: {}", f.name);
       }
+      link = false;
       continue;
     }
 
@@ -250,7 +253,7 @@ int main(int argc, char **argv)
       panic("could not write entire file: {}", f.name);
     }
 
-    if (emit_as) continue;
+    if (p.has("-S")) { link = false; continue; }
 
     bool con = false;
     switch (assembler) {
@@ -265,14 +268,13 @@ int main(int argc, char **argv)
     link_cmd.push_back(std::move(f.name));
   }
 
-  if (emit_as) return ret;
-
-  auto output_file = p.get("--output", "a.out");
   // Linking
-  link_cmd.push_back("-o");
-  link_cmd.push_back(std::string(output_file));
-
-  if (!call_cmd(os_compiler(target.os), link_cmd, debug)) return 1;
+  if (link) {
+    auto output_file = p.get("--output", "a.out");
+    link_cmd.push_back("-o");
+    link_cmd.push_back(std::string(output_file));
+    if (!call_cmd(os_compiler(target.os), link_cmd, debug)) return 1;
+  }
 
   return ret;
 }
@@ -301,13 +303,12 @@ void dump_ast(const ast::Program &program, std::string &out, int depth)
       else format_append(out, "{}[]", var.name);
     } else format_append(out, "{}", var.name);
     out += '\n';
-    for (ast::Node *v : var.values) dumper(v, out, depth + 2);
+    for (ast::Node *v : var.values) dumper(v, out, depth + 1);
   }
 
   for (const ast::FunDef &f : program.functions) {
-    indent(out, depth + 1);
     format_append(out, "FunDef {}({})\n", f.name, join_params(f.params));
-    dumper(f.body, out, depth + 2);
+    dumper(f.body, out, depth + 1);
   }
 }
 

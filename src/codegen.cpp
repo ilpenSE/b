@@ -21,6 +21,8 @@ std::string Codegen::generate()
 
     gen_func_prolog(fn);
     for (size_t i = 0; const auto &b : fn.blocks) {
+      // TODO: Dont generate unreachable blocks, implement proper control flow analyzer
+      if (b.label == "fn.unreachable") break;
       if (i != 0) {
         m_asm += ".L";
         m_dialect->label(b.label);
