@@ -54,10 +54,61 @@ std::string Codegen::generate()
   m_dialect->section(as::Section::Rodata);
   for (size_t i = 0; const auto &str : m_ir.strings) {
     m_dialect->label(std::format("str{}", i));
-    m_dialect->data_bytes(reinterpret_cast<const uint8_t *>(str.c_str()), str.size());
+    m_dialect->data_bytes(reinterpret_cast<const uint8_t *>(str.c_str()), str.size() + 1);
     i++;
   }
 
   m_dialect->footer();
   return std::move(m_asm);
+}
+
+std::vector<codegen::Interval> Codegen::compute_intervals(const ir::Function &fn)
+{
+  std::vector<codegen::Interval> iv(fn.next_reg);
+  std::vector<int> calls;
+  int pos = 0;
+
+  auto use = [&](const ir::Operand &o){
+    if (auto it = std::get_if<ir::operand::Reg>(&o); it) {
+      iv[it->idx].last = pos;
+    }
+  };
+  auto uses = [&](const auto &...os) { (use(os), ...); };
+
+  auto def = [&](const ir::Operand &o){
+    if (auto it = std::get_if<ir::operand::Reg>(&o); it) {
+      iv[it->idx].def = pos;
+      iv[it->idx].last = std::max(iv[it->idx].last, pos);
+    }
+  };
+
+  for (const auto &b : fn.blocks) {
+    for (const auto &op : b.ops) {
+      match(op,
+        [&](const ir::Load &o)   { uses(o.src); def(o.dst); },
+        [&](const ir::AddrOf &o) { uses(o.value); def(o.dst); },
+        [&](const ir::Binary &o) { uses(o.lhs, o.rhs); def(o.dst); },
+        [&](const ir::Unary &o)  { uses(o.value); def(o.dst); },
+        [&](const ir::Store &o)  { uses(o.dst, o.src); },
+        [&](const ir::Ret &o)    { uses(o.value); },
+        [&](const ir::Br &o)     { uses(o.cond); },
+        [&](const ir::Call &o)     {
+          use(o.callee);
+          for (const auto &a : o.args) use(a);
+          def(o.retval);
+          calls.push_back(pos);
+        },
+        [&](const auto &) {}
+      );
+      pos++;
+    }
+  }
+
+  for (auto &v : iv) {
+    for (int c : calls) {
+      if (v.def < c && c < v.last) { v.crosses_call = true; break; }
+    }
+  }
+
+  return iv;
 }

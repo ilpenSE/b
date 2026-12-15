@@ -121,23 +121,20 @@ void list_targets(FILE *f = stdout)
   }
 }
 
-template <typename... Args>
-bool call_cmd(const char *program, Args &&...args)
+bool call_cmd(const char *program, const std::vector<std::string> &args)
 {
   std::vector<char *> argv;
   argv.push_back(const_cast<char *>(program));
-  (argv.emplace_back(const_cast<char *>(std::forward<Args>(args))), ...);
+  for (const auto &str : args) argv.push_back(const_cast<char *>(str.data()));
 
   print("Command: ");
   for (size_t i = 0; char *a : argv) {
-    if (i != 0) print(" ");
+    if (i++ != 0) print(" ");
     print("{}", a);
-    i++;
   }
   println("");
 
   argv.push_back(nullptr);
-
   pid_t pid;
   if (posix_spawnp(&pid, program, nullptr, nullptr, argv.data(), environ) != 0) return false;
 
@@ -145,6 +142,15 @@ bool call_cmd(const char *program, Args &&...args)
   waitpid(pid, &wstatus, 0);
   if (WIFEXITED(wstatus) && WEXITSTATUS(wstatus) == 0) return true;
   return false;
+}
+
+std::string &replace_extension(std::string &str, std::string_view ext)
+{
+  auto dot = str.find_last_of('.');
+  if (dot == std::string::npos) return str;
+  if (dot < str.size() - 1) str.erase(dot + 1);
+  str += ext;
+  return str;
 }
 
 int main(int argc, char **argv)
@@ -197,7 +203,8 @@ int main(int argc, char **argv)
 
   // Main loop of each file
   int ret = 0;
-  for (const File &f : input_files) {
+  std::vector<std::string> link_cmd{};
+  for (File &f : input_files) {
     size_t errcnt = 0;
     defer {
       if (errcnt != 0) eprintln("total errors: {}", errcnt);
@@ -211,13 +218,12 @@ int main(int argc, char **argv)
     if (errcnt != 0) { ret = 1; continue; }
 
     if (p.has("--dump-ast")) {
-      std::string output_file = std::move(f.name);
-      output_file += ".ast";
+      replace_extension(f.name, "ast");
 
       std::string result{};
       dump_ast(program, result);
-      if (!write_entire_file(output_file, result)) {
-        panic("could not write entire file: {}", output_file);
+      if (!write_entire_file(f.name, result)) {
+        panic("could not write entire file: {}", f.name);
       }
       continue;
     }
@@ -228,24 +234,20 @@ int main(int argc, char **argv)
     if (errcnt != 0) { ret = 1; continue; }
 
     if (p.has("--emit-ir")) {
-      std::string output_file = std::move(f.name);
-      output_file += ".ir";
-      if (!write_entire_file(output_file, module.to_string())) {
-        panic("could not write entire file: {}", output_file);
+      replace_extension(f.name, "ir");
+      if (!write_entire_file(f.name, module.to_string())) {
+        panic("could not write entire file: {}", f.name);
       }
       continue;
     }
-
-    auto output_file = p.get("--output", "a.out");
 
     // Assembly generation
     auto cg = make_codegen(target, assembler, module, gscope);
     auto assembly = cg->generate();
 
-    auto s_file = f.name;
-    s_file += ".s";
-    if (!write_entire_file(s_file, assembly)) {
-      panic("could not write entire file: {}", s_file);
+    replace_extension(f.name, "s");
+    if (!write_entire_file(f.name, assembly)) {
+      panic("could not write entire file: {}", f.name);
     }
 
     if (p.has("-S")) continue;
@@ -253,17 +255,21 @@ int main(int argc, char **argv)
     bool con = false;
     switch (assembler) {
     case Assembler::Fasm: {
-      if (!call_cmd("fasm", s_file.c_str())) { ret = 1; con = true; }
-    }
+      if (!call_cmd("fasm", {f.name})) { ret = 1; con = true; }
+    } break;
     case Assembler::Count: case Assembler::None: break;
     }
     if (con) continue;
 
-    // Linking
-    auto o_file = f.name;
-    o_file += ".o";
-    if (!call_cmd("gcc", o_file.c_str(), "-o", output_file.data())) ret = 1;
+    replace_extension(f.name, "o");
+    link_cmd.push_back(std::move(f.name));
   }
+
+  auto output_file = p.get("--output", "a.out");
+  // Linking
+  link_cmd.push_back("-o");
+  link_cmd.push_back(std::string(output_file));
+  if (!call_cmd("gcc", link_cmd)) return 1;
 
   return ret;
 }

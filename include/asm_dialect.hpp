@@ -10,7 +10,6 @@ enum class Section {
 };
 
 enum class Width : uint8_t { B8 = 0, B16, B32, B64, Count };
-enum class Class : uint8_t { Gpr /* General Purpose Register */ = 0, Xmm, Count };
 
 using DataWord = std::variant<int64_t, std::string_view>;
 

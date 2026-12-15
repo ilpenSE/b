@@ -20,7 +20,7 @@ target_include_directories(b PUBLIC
 if(MSVC)
   target_compile_options(b PRIVATE /W4 /nologo)
 else()
-  target_compile_options(b PRIVATE -Wall -Wextra -Wno-missing-field-initializers -Wno-unused-function -Werror=return-type)
+  target_compile_options(b PRIVATE -Wall -Wextra -Wno-missing-field-initializers -Wno-unused-function -Werror=return-type -Wno-unused-parameter)
 endif()
 
 if(ENABLE_SANITIZERS AND (CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU"))

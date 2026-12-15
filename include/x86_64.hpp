@@ -7,41 +7,30 @@ namespace x86_64 {
 struct Reg {
   uint16_t id = 0;
   as::Width width = as::Width::B64;
-  as::Class cls = as::Class::Gpr;
   bool is_virtual = false; // for register allocations in future
 
   Reg() {}
 
-  constexpr Reg(uint16_t id, as::Width w, as::Class c, bool virt = false)
-  : id(id), width(w), cls(c), is_virtual(virt) {}
+  constexpr Reg(uint16_t id, as::Width w, bool virt = false)
+  : id(id), width(w), is_virtual(virt) {}
 
   consteval Reg(const char *n) {
     std::string_view name = n;
     for (uint16_t i = 0; i < std::size(k_gpr); ++i) {
       for (uint8_t w = 0; w < size_t(as::Width::Count); ++w) {
         if (k_gpr[i][w] == name) {
-          id = i; width = as::Width(w); cls = as::Class::Gpr; return;
+          id = i; width = as::Width(w); return;
         }
-      }
-    }
-    for (uint16_t i = 0; i < std::size(k_xmm); ++i) {
-      if (k_xmm[i] == name) {
-        id = i; cls = as::Class::Xmm; return;
       }
     }
     throw "unknown register"; // it errors out in compile-time with of course bunch of meaningless messages
   }
 
   constexpr std::string_view name() const {
-    return cls == as::Class::Xmm ? k_xmm[id] : k_gpr[id][int(width)];
+    return k_gpr[id][int(width)];
   }
 
   constexpr bool operator==(const Reg &) const = default;
-
-  static constexpr std::string_view k_xmm[] = {
-    "xmm0", "xmm1", "xmm2",  "xmm3",  "xmm4",  "xmm5",  "xmm6",  "xmm7",
-    "xmm8", "xmm9", "xmm10", "xmm11", "xmm12", "xmm13", "xmm14", "xmm15",
-  };
 
   static constexpr std::string_view k_gpr[][size_t(as::Width::Count)] = {
     {"al", "ax", "eax", "rax"}, {"cl", "cx", "ecx", "rcx"},
@@ -57,9 +46,8 @@ struct Reg {
 
 struct Imm { int64_t value; };
 
-struct StrSym {
-  int idx; int64_t off = 0;
-};
+struct StrSym { int idx; };
+struct GlbSym { std::string_view name; };
 
 struct Sym {
   std::string_view name;
@@ -75,24 +63,19 @@ struct Mem {
   as::Width width;
 };
 
-using Operand = std::variant<Reg, Imm, Mem, Sym, StrSym>;
+using Operand = std::variant<Reg, Imm, Mem, Sym, StrSym, GlbSym>;
 
-struct ABI {
-  std::span<const Reg> int_args;
-  std::span<const Reg> float_args;
-  std::span<const Reg> callee_saved;
-  Reg ret; // Return value
-  size_t shadow_space; // Some weird shit only makes sense for Windows
-  size_t alignment; // Stack Alignment
-};
+using ABI = codegen::ABI<Reg>;
 
 // SystemV
 constexpr Reg sysv_int_args[] = {"rdi", "rsi", "rdx", "rcx", "r8", "r9"};
-constexpr Reg sysv_callee_saved[] = {"rbx", "rsp", "rbp", "r12", "r13", "r14", "r15"};
+constexpr Reg sysv_callee_saved[] = {"rbx", "r12", "r13", "r14", "r15"};
+constexpr Reg sysv_caller_saved[] = {"rax", "rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10", "r11"};
 
 constexpr ABI systemv_abi = {
   .int_args = sysv_int_args,
   .callee_saved = sysv_callee_saved,
+  .caller_saved = sysv_caller_saved,
   .ret = "rax",
   .shadow_space = 0,
   .alignment = 16,
@@ -100,18 +83,20 @@ constexpr ABI systemv_abi = {
 
 // Win64
 constexpr Reg win64_int_args[] = { "rcx", "rdx", "r8", "r9"};
-constexpr Reg win64_callee_saved[] = {"rbx", "rbp", "rdi", "rsi", "rsp", "r12",
-                                          "r13", "r14", "r15", "xmm6", "xmm7", "xmm8",
-                                          "xmm9", "xmm10", "xmm11", "xmm12", "xmm13",
-                                          "xmm14", "xmm15"};
+constexpr Reg win64_callee_saved[] = {"rbx", "rdi", "rsi", "r12", "r13", "r14", "r15"};
+constexpr Reg win64_caller_saved[] = {"rax", "rcx", "rdx", "r8", "r9", "r10", "r11"};
 
 constexpr ABI win64_abi = {
   .int_args = win64_int_args,
   .callee_saved = win64_callee_saved,
+  .caller_saved = win64_caller_saved,
   .ret = "rax",
   .shadow_space = 32,
   .alignment = 16,
 };
+
+constexpr Reg rbp = "rbp";
+constexpr Reg rsp = "rsp";
 
 constexpr const ABI *to_abi(Os os)
 {
@@ -124,9 +109,14 @@ constexpr const ABI *to_abi(Os os)
   return nullptr;
 }
 
+using StackFrame = codegen::StackFrame<Reg>;
+
 class Codegen final : public ::Codegen {
 private:
   const ABI *m_abi;
+  std::vector<Operand> m_regmap; // maps IR register idx -> Reg/Mem
+  StackFrame sf{};
+
   Operand operand_ir2asm(const ir::Operand &o);
   void load_to_reg(const Reg &reg, const ir::Operand &o);
 
@@ -144,11 +134,59 @@ public:
 
 SPECIALIZE_FORMATTER_FOR(x86_64::Reg, "{}", val.name())
 SPECIALIZE_FORMATTER_FOR(x86_64::StrSym, "[str{}]", val.idx)
+SPECIALIZE_FORMATTER_FOR(x86_64::GlbSym, "[glob_{}]", val.name)
 SPECIALIZE_FORMATTER_FOR(x86_64::Imm, "{}", val.value)
 
-// TODO: Fix these
-SPECIALIZE_FORMATTER_FOR(x86_64::Mem, "<todo_mem>")
-SPECIALIZE_FORMATTER_FOR(x86_64::Sym, "[{}+{}]", val.name, val.off)
+template <>
+struct std::formatter<x86_64::Sym> : std::formatter<std::string> {
+  auto format(const x86_64::Sym &sym, std::format_context &ctx) const {
+    auto out = ctx.out();
+    out = std::format_to(out, "[");
+
+    bool has_term = false;
+    auto add = [&]<typename... Args>(std::format_string<Args...> fmt, Args &&...args){
+      if (has_term) out = std::format_to(out, " + ");
+      out = std::format_to(out, fmt, std::forward<Args>(args)...);
+      has_term = true;
+    };
+
+    add("{}", sym.name);
+
+    if (sym.off) {
+      if (sym.off > 0) add("{}", sym.off);
+      else { has_term = false; add("-{}", -sym.off); }
+    }
+    return std::format_to(out, "]");
+  }
+};
+
+template <>
+struct std::formatter<x86_64::Mem> : std::formatter<std::string> {
+  auto format(const x86_64::Mem &mem, std::format_context &ctx) const {
+    auto out = ctx.out();
+    out = std::format_to(out, "[");
+
+    bool has_term = false;
+    auto add = [&]<typename... Args>(std::format_string<Args...> fmt, Args &&...args){
+      if (has_term) out = std::format_to(out, " + ");
+      out = std::format_to(out, fmt, std::forward<Args>(args)...);
+      has_term = true;
+    };
+
+    if (mem.sym) add("{}", mem.sym->name);
+    if (mem.base) add("{}", *mem.base);
+
+    if (mem.index) {
+      if (mem.scale == 1) add("{}", *mem.index);
+      else add("{} * {}", *mem.index, mem.scale);
+    }
+
+    if (mem.disp > 0) add("{}", mem.disp);
+    else if (mem.disp < 0) { has_term = false; add("-{}", -static_cast<int64_t>(mem.disp)); }
+
+    return std::format_to(out, "]");
+  }
+};
 
 template <>
 struct std::formatter<x86_64::Operand> : std::formatter<std::string> {
