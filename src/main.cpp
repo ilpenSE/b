@@ -202,6 +202,7 @@ int main(int argc, char **argv)
 
   // Main loop of each file
   int ret = 0;
+  bool emit_as = p.has("-S");
   std::vector<std::string> link_cmd{};
   for (File &f : input_files) {
     size_t errcnt = 0;
@@ -249,7 +250,7 @@ int main(int argc, char **argv)
       panic("could not write entire file: {}", f.name);
     }
 
-    if (p.has("-S")) continue;
+    if (emit_as) continue;
 
     bool con = false;
     switch (assembler) {
@@ -263,6 +264,8 @@ int main(int argc, char **argv)
     replace_extension(f.name, os_obj_ext(target.os));
     link_cmd.push_back(std::move(f.name));
   }
+
+  if (emit_as) return ret;
 
   auto output_file = p.get("--output", "a.out");
   // Linking

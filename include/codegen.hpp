@@ -26,6 +26,72 @@ namespace codegen {
     }
   };
 
+  /*
+    => SystemV Stack:
+
+    ──────────────────── Higher addresses
+    ... (Stack params)
+    [rbp+16]  Stack param 1
+
+    [rbp+8]   Return address
+    [rbp]     Saved RBP
+
+    [rbp-8]   Saved RBX
+    [rbp-16]  Saved R12
+    ... (Saved registers)
+
+    [rbp-24]  Param 1 (RDI)
+    [rbp-32]  Param 2 (RSI)
+    ... (Register Params)
+
+    [rbp-40]  Local 1
+    [rbp-48]  Local 2
+    ... Locals
+
+    [rbp-56]  Spill 1
+    [rbp-64]  Spill 2
+    ... Spills
+
+    [rbp-80]  Padding
+    ──────────────────── Lower addresses
+
+    => Win64 Stack:
+
+    ──────────────────── Higher Addresses
+    ... (Stack params)
+    [rbp+48]  Stack param 1
+
+    ... (Shadow space)
+    [rbp+16]  Shadow space (32 byte on win64 abi)
+
+    [rbp+8]   Return address
+    [rbp]     Saved RBP
+
+    [rbp-8]   Saved RBX
+    [rbp-16]  Saved R12
+    ... (Saved registers)
+
+    [rbp-24]  Param 1 (RDI)
+    [rbp-32]  Param 2 (RSI)
+    ... (Register Params)
+
+    [rbp-40]  Local 1
+    [rbp-48]  Local 2
+    ... Locals
+
+    [rbp-56]  Spill 1
+    [rbp-64]  Spill 2
+    ... Spills
+
+    [rbp-80]  Padding
+
+    ... (Outgoing args)
+    [rsp+32] Outgoing arg 1
+
+    ... (Shadow space)
+    [rsp+0]   Shadow space (32 byte on win64 abi)
+    ──────────────────── Lower addresses
+   */
   template <class RegT>
   struct StackFrame {
     size_t params_count; // register
@@ -35,53 +101,27 @@ namespace codegen {
     std::vector<RegT> saved_regs;
     size_t alignment;
 
+    size_t shadow_space;
+    size_t max_stack_args;
+    size_t outgoing_size;
+    bool has_calls;
+
     size_t raw_frame_size() const {
-      return (params_count + locals_count + spill_count) * 8;
+      return (params_count + locals_count + spill_count) * 8 + outgoing_size;
     }
 
     size_t padding() const {
       size_t used = saved_regs.size() * 8 + raw_frame_size();
-      return alignment == 16 ? (used + 15) & ~15
-        : (alignment - used % alignment) % alignment;
+      return (alignment - used % alignment) % alignment;
     }
 
     size_t frame_size() const {
       return raw_frame_size() + padding();
     }
 
-    /*
-      Higher addresses
-      ────────────────────
-      ... (Stack params)
-      [rbp+16]  Stack param N
-
-[rbp+8]   Return address
-[rbp]     Saved RBP
-
-[rbp-8]   Saved RBX
-[rbp-16]  Saved R12
-... (Saved registers)
-
-[rbp-24]  Param 1 (RDI)
-[rbp-32]  Param 2 (RSI)
-... (Register Params)
-
-[rbp-40]  Local 1
-[rbp-48]  Local 2
-... Locals
-
-[rbp-56]  Spill 1
-[rbp-64]  Spill 2
-... Spills
-
-[rbp-80]  Padding
-────────────────────
-Lower addresses
-     */
-
     // rbp + offset:
     size_t stack_param_off(size_t i) const {
-      return 16 + 8 * i;
+      return 16 + shadow_space + 8 * i;
     }
 
     // rbp - offset:

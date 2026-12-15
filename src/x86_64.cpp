@@ -26,7 +26,7 @@ void Codegen::emit_op(const ir::Function &fn, const ir::Op &op)
 
           for (size_t i = 0; const auto &a : v.args) {
             Reg reg;
-            if (i > m_abi->int_args.size()) todo("allocate args on stack");
+            if (i >= m_abi->int_args.size()) todo("allocate args on stack");
             else reg = m_abi->int_args[i];
             load_to_reg(reg, a);
             i++;
@@ -75,8 +75,23 @@ void Codegen::gen_func_prolog(const ir::Function &fn)
   sf.params_count = std::min<size_t>(fn.nparams, m_abi->int_args.size());
   sf.stack_params_count = fn.nparams - sf.params_count;
   sf.locals_count = fn.nslots - sf.stack_params_count;
+  sf.shadow_space = m_abi->shadow_space;
 
   m_regmap = allocate_regs<Operand, Reg, Mem>(fn, m_abi, sf, rbp);
+
+  // Iterate through all ops and find every call that
+  // allocates args on stack and we need how max they can be
+  for (const auto &b : fn.blocks)
+    for (const auto &op : b.ops) {
+      if (!holds_one_of<ir::Call>(op)) continue;
+      const auto &c = std::get<ir::Call>(op);
+      sf.has_calls = true;
+      if (c.args.size() > m_abi->int_args.size())
+        sf.max_stack_args = std::max<size_t>(sf.max_stack_args, c.args.size() - m_abi->int_args.size());
+    }
+
+  // outgoing args is args on stack for caller to call function
+  sf.outgoing_size = sf.has_calls ? sf.shadow_space + 8 * sf.max_stack_args : 0;
 
   line("push rbp");
   line("mov rbp, rsp");
