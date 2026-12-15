@@ -68,16 +68,16 @@ Operand Codegen::operand_ir2asm(const ir::Operand &o)
 void Codegen::load_to_reg(const Reg &reg, const ir::Operand &o)
 {
   if (holds_one_of<ir::operand::Blk>(o)) return;
+  auto operand = operand_ir2asm(o);
 
-  auto op = match<std::string_view>(o,
-    [&](one_of<ir::operand::Reg, ir::operand::Imm, ir::operand::Glb, ir::operand::Slt> auto)
-      { return "mov"; },
-    [&](ir::operand::Str){ return "lea"; },
-    [&](ir::operand::Lbl) { return todo("load Lbl to register"); },
-    [&](ir::operand::Blk) { return unreachable(); }
+  match(o,
+    [&](ir::operand::Reg v){ m_dialect->mov(reg, operand); },
+    [&](ir::operand::Imm v){ m_dialect->mov(reg, operand); },
+    [&](ir::operand::Str v){ line("lea {}, {}", reg, operand); },
+    [&](one_of<ir::operand::Blk, ir::operand::Glb, ir::operand::Slt, ir::operand::Lbl> auto) {
+      unreachable();
+    }
   );
-
-  line("{} {}, {}", op, reg, operand_ir2asm(o));
 }
 
 void Codegen::gen_func_prolog(const ir::Function &fn)
@@ -116,18 +116,20 @@ void Codegen::gen_func_prolog(const ir::Function &fn)
   if (frame_size) line("sub rsp, {}", frame_size);
 
   for (size_t i = 0; i < sf.params_count; i++)
-    line("mov qword [rbp - {}], {}", sf.slot_offset(i), m_abi->int_args[i]);
+    m_dialect->mov(Mem{.base=rbp, .disp=-int32_t(sf.slot_offset(i))}, m_abi->int_args[i]);
 }
 
 void Codegen::gen_func_epilog()
 {
-  // Free the stack frame (locals + reg params + spills)
-  size_t frame_size = sf.frame_size();
-  if (frame_size) line("add rsp, {}", frame_size);
+  if (!sf.saved_regs.empty()) {
+    // Free the stack frame (locals + reg params + spills)
+    size_t frame_size = sf.frame_size();
+    if (frame_size) line("lea rsp, [rbp-{}]", 8 * sf.saved_regs.size());
 
-  // Restore callee-saved registers in reverse order which we pushed
-  for (auto it = sf.saved_regs.rbegin(); it != sf.saved_regs.rend(); ++it) {
-    line("pop {}", *it);
+    // Restore callee-saved registers in reverse order which we pushed
+    for (auto it = sf.saved_regs.rbegin(); it != sf.saved_regs.rend(); ++it) {
+      line("pop {}", *it);
+    }
   }
 
   line("leave");
