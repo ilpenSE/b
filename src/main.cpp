@@ -3,20 +3,17 @@
 #include "lexer.hpp"
 #include "parser.hpp"
 #include "ir.hpp"
-#include <string_view>
-#include <vector>
 #include "codegen.hpp"
 #include "x86_64.hpp"
+
+#include <string_view>
+#include <vector>
 #include <memory>
 #include <ranges>
 #include <algorithm>
+
 #include <cassert>
-
-// POSIX
-#include <spawn.h>
-#include <sys/wait.h>
-
-extern char **environ;
+#include <cstring>
 
 void dump_ast(const ast::Program &program, std::string &out, int depth = 0);
 void dumper(const ast::Node *n, std::string &out, int depth);
@@ -29,6 +26,7 @@ constexpr flag::Table tbl{
   flag::Spec{"--target", "Specify target compiled to", "-t", flag::Kind::Str},
   flag::Spec{"-S", "Emit assembly of compiled source code"},
   flag::Spec{"--list-targets", "List compilation targets"},
+  flag::Spec{"--debug", "Shows commands and their outputs"},
 };
 
 constexpr auto targets = std::to_array<std::string_view>({
@@ -116,32 +114,9 @@ void list_targets(FILE *f = stdout)
   println(f, "Targets:");
   for (const auto &t : targets) {
     print(f, "    {}", t);
-    if (t == DEFAULT_TARGET) print(f, "(default)");
+    if (t == DEFAULT_TARGET) print(f, " (default)");
     println(f, "");
   }
-}
-
-bool call_cmd(const char *program, const std::vector<std::string> &args)
-{
-  std::vector<char *> argv;
-  argv.push_back(const_cast<char *>(program));
-  for (const auto &str : args) argv.push_back(const_cast<char *>(str.data()));
-
-  print("Command: ");
-  for (size_t i = 0; char *a : argv) {
-    if (i++ != 0) print(" ");
-    print("{}", a);
-  }
-  println("");
-
-  argv.push_back(nullptr);
-  pid_t pid;
-  if (posix_spawnp(&pid, program, nullptr, nullptr, argv.data(), environ) != 0) return false;
-
-  int wstatus = 0;
-  waitpid(pid, &wstatus, 0);
-  if (WIFEXITED(wstatus) && WEXITSTATUS(wstatus) == 0) return true;
-  return false;
 }
 
 std::string &replace_extension(std::string &str, std::string_view ext)
@@ -151,6 +126,28 @@ std::string &replace_extension(std::string &str, std::string_view ext)
   if (dot < str.size() - 1) str.erase(dot + 1);
   str += ext;
   return str;
+}
+
+const char *os_obj_ext(Os os)
+{
+  switch (os) {
+  case Os::Linux:   return "o"; break;
+  case Os::Windows: return "obj"; break;
+  case Os::Darwin:  todo();
+  case Os::Count: case Os::None: unreachable();
+  }
+  return nullptr;
+}
+
+const char *os_compiler(Os os)
+{
+  switch (os) {
+  case Os::Linux:   return "gcc"; break;
+  case Os::Windows: return "x86_64-w64-mingw32-gcc"; break;
+  case Os::Darwin:  todo();
+  case Os::Count: case Os::None: unreachable();
+  }
+  return nullptr;
 }
 
 int main(int argc, char **argv)
@@ -200,6 +197,8 @@ int main(int argc, char **argv)
   if (input_files.size() == 0) {
     panic("no input files");
   }
+
+  bool debug = p.has("--debug");
 
   // Main loop of each file
   int ret = 0;
@@ -255,13 +254,13 @@ int main(int argc, char **argv)
     bool con = false;
     switch (assembler) {
     case Assembler::Fasm: {
-      if (!call_cmd("fasm", {f.name})) { ret = 1; con = true; }
+      if (!call_cmd("fasm", {f.name}, debug, !debug)) { ret = 1; con = true; }
     } break;
     case Assembler::Count: case Assembler::None: break;
     }
     if (con) continue;
 
-    replace_extension(f.name, "o");
+    replace_extension(f.name, os_obj_ext(target.os));
     link_cmd.push_back(std::move(f.name));
   }
 
@@ -269,7 +268,8 @@ int main(int argc, char **argv)
   // Linking
   link_cmd.push_back("-o");
   link_cmd.push_back(std::string(output_file));
-  if (!call_cmd("gcc", link_cmd)) return 1;
+
+  if (!call_cmd(os_compiler(target.os), link_cmd, debug)) return 1;
 
   return ret;
 }

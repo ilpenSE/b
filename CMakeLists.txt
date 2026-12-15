@@ -20,10 +20,13 @@ target_include_directories(b PUBLIC
 if(MSVC)
   target_compile_options(b PRIVATE /W4 /nologo)
 else()
+#   if (WIN32)
+#     target_compile_options(b PRIVATE -static-libgcc -static-libstdc++)
+#   endif()
   target_compile_options(b PRIVATE -Wall -Wextra -Wno-missing-field-initializers -Wno-unused-function -Werror=return-type -Wno-unused-parameter)
 endif()
 
-if(ENABLE_SANITIZERS AND (CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU"))
+if(ENABLE_SANITIZERS AND (CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU") AND NOT WIN32)
   target_compile_options(b PRIVATE
     -fsanitize=address,undefined
     -fno-omit-frame-pointer

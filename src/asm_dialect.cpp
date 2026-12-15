@@ -16,8 +16,17 @@ void Fasm::header()
 
 void Fasm::extrn(std::string_view sym)
 {
-  emitln("extrn '{0}' as _{0}", sym);
-  emitln("{0} = PLT _{0}", sym);
+  switch (os) {
+  case Os::Linux: {
+    emitln("extrn '{0}' as _{0}", sym);
+    emitln("{0} = PLT _{0}", sym);
+  } break;
+  case Os::Windows: {
+    emitln("extrn {}", sym);
+  } break;
+  case Os::Darwin: todo("fasm extrn for macos");
+  case Os::None: case Os::Count: break;
+  }
 }
 
 void Fasm::section(Section s)
