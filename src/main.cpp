@@ -77,10 +77,9 @@ std::unique_ptr<Codegen> make_codegen(const Target &t, Assembler assembler, cons
 {
   std::unique_ptr<as::Dialect> dialect;
   switch (assembler) {
-  case Assembler::Fasm: dialect = std::make_unique<as::Fasm>(); break;
+  case Assembler::Fasm: dialect = std::make_unique<as::Fasm>(t.os); break;
   case Assembler::None: case Assembler::Count: return nullptr;
   }
-  dialect->os = t.os;
 
   switch (t.arch) {
   case Arch::X86_64: return std::make_unique<x86_64::Codegen>(mod, s, t, std::move(dialect));

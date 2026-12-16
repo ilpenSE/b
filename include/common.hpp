@@ -28,8 +28,8 @@ constexpr auto match(V *v, Fs &&...fs) {
   return match<R>(*v, std::forward<Fs>(fs)...);
 }
 
-template<class T, class... Us>
-concept one_of = (std::same_as<T, Us> || ...);
+template<class T, class... Ts>
+concept one_of = (std::same_as<std::remove_cvref_t<T>, Ts> || ...);
 
 // Ignores first argument to have trailing commas
 template<class Dummy, class... Ts>
@@ -67,9 +67,11 @@ struct std::formatter<Type> : std::formatter<std::string> { \
 
 template <typename... Ts>
 constexpr bool holds_one_of(const auto &n) // abbreviated function template
-{
-  return (std::holds_alternative<Ts>(n) || ...);
-}
+{ return (std::holds_alternative<Ts>(n) || ...); }
+
+template <typename T>
+constexpr bool holds(const auto &n)
+{ return std::holds_alternative<T>(n); }
 
 template <typename... Args>
 void format_append(std::string &out, std::format_string<Args...> fmt, Args &&...args)

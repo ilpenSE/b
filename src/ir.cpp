@@ -19,12 +19,11 @@ void IR::define_function(const ast::FunDef &fn)
   fctx.scope.parent = &m_global;
 
   for (auto &[name, loc] : fn.params) {
-    int slot = fctx.nslots++;
     if (fctx.scope.symbols.contains(name)) {
       report_error(loc, "duplicate parameter: '{}'", name);
       continue;
     }
-    fctx.scope.symbols[name] = ir::sym::Param{.loc=loc, .slot=slot};
+    fctx.scope.symbols[name] = ir::sym::Param{.loc=loc, .slot=fctx.nslots++};
   }
   fctx.nparams = fn.params.size();
 
@@ -127,13 +126,20 @@ void IR::generate_caselabel(ir::Function &fn, const ast::CaseLabel &s, Location 
   }
   auto &sc = fn.switches.back();
 
-  if (!holds_one_of<ast::Number, ast::Char>(*s.value)) {
+  // This is MAGNITUDES BETTER THAN C++ SHIT
+//   if let Some(c) = const_operand(fn.scope, s.value) {
+//     auto v = std::get<ir::operand::Imm>(c).imm;
+//   } else return;
+  auto fuck_cpp = const_operand(fn.scope, s.value);
+  if (!fuck_cpp) return;
+  auto v = std::get_if<ir::operand::Imm>(&*fuck_cpp); // std::get, std::holds_alternative accepts reference btw.
+  if (!v) {
     report_error(loc, "case only accepts constants (number or char literal)");
     return;
   }
+  auto imm = v->imm;
 
-  auto v = std::get<ir::operand::Imm>(const_operand(fn.scope, s.value)).imm;
-  if (sc.cases.contains(v)) {
+  if (sc.cases.contains(imm)) {
     report_error(loc, "duplicate case");
     return;
   }
@@ -141,13 +147,14 @@ void IR::generate_caselabel(ir::Function &fn, const ast::CaseLabel &s, Location 
   auto b = fn.new_block("case");
   emit_jmp_if_open(fn, b);
   fn.set_block(b);
-  sc.cases[v] = b;
+  sc.cases[imm] = b;
   generate_stmt(fn, s.body);
 }
 
 void IR::generate_switchstmt(ir::Function &fn, const ast::SwitchStmt &s)
 {
-  ir::Operand cond = expr_operand(fn, s.cond);
+  auto cond = expr_operand(fn, s.cond);
+  if (!cond) return;
 
   auto dispatch_b = fn.new_block("switch.dispatch");
   auto body_b     = fn.new_block("switch.body");
@@ -164,7 +171,7 @@ void IR::generate_switchstmt(ir::Function &fn, const ast::SwitchStmt &s)
   fn.set_block(dispatch_b);
   for (auto &[val, bidx] : ctx.cases) {
     auto next = fn.new_block("switch.next");
-    auto c = emit_binop(fn, ir::BinOp::Eq, cond, make_imm(val));
+    auto c = emit_binop(fn, ir::BinOp::Eq, *cond, make_imm(val));
     emit_br(fn, c, bidx, next);
     fn.set_block(next);
   }
@@ -182,8 +189,9 @@ void IR::generate_whilestmt(ir::Function &fn, const ast::WhileStmt &ws)
   fn.set_block(cond_b);
 
   auto condition = expr_operand(fn, ws.cond);
+  if (!condition) return;
 
-  emit_br(fn, condition, body_b, end_b);
+  emit_br(fn, *condition, body_b, end_b);
 
   fn.set_block(body_b);
   generate_stmt(fn, ws.body);
@@ -194,30 +202,27 @@ void IR::generate_whilestmt(ir::Function &fn, const ast::WhileStmt &ws)
 
 void IR::generate_ifstmt(ir::Function &fn, const ast::IfStmt &s)
 {
-  generate_conditional(fn, s.cond, s.then_body, s.else_body,
-                       [&](const ast::Node *n){
-                         generate_stmt(fn, n);
-                       },
-                       [&](const ast::Node *n){
-                         generate_stmt(fn, n);
-                       });
+  auto on = [&](const ast::Node *n){
+    generate_stmt(fn, n);
+  };
+  generate_conditional(fn, s.cond, s.then_body, s.else_body, on, on);
 }
 
 void IR::generate_ternary(ir::Function &fn, const ast::Ternary &t, ir::Operand &out)
 {
-  generate_conditional(fn, t.cond, t.then_expr, t.else_expr,
-                       [&](const ast::Node *n){
-                         emit_store(fn, out, expr_operand(fn, n));
-                       },
-                       [&](const ast::Node *n){
-                         emit_store(fn, out, expr_operand(fn, n));
-                       });
+  auto on = [&](const ast::Node *n){
+    auto res = expr_operand(fn, n);
+    if (!res) return;
+    emit_store(fn, out, *res);
+  };
+  generate_conditional(fn, t.cond, t.then_expr, t.else_expr, on, on);
 }
 
 void IR::generate_return(ir::Function &fn, const ast::ReturnStmt &retstmt)
 {
   auto operand = retstmt.ret_val ? expr_operand(fn, retstmt.ret_val) : make_imm(0);
-  emit_ret(fn, operand);
+  if (!operand) return;
+  emit_ret(fn, *operand);
   fn.set_block(fn.new_block("fn.unreachable"));
 }
 
@@ -231,8 +236,10 @@ void IR::declare_global(const ast::VarDef &vd)
   ir::GlobalData data;
   data.is_vector = vd.is_vector;
 
-  for (ast::Node *n : vd.values)
-    data.inits.push_back(const_operand(m_global, n));
+  for (ast::Node *n : vd.values) {
+    auto c = const_operand(m_global, n);
+    if (c) data.inits.push_back(*c);
+  }
 
   if (!vd.is_vector) { // x
     data.words = std::max<int>(1, vd.values.size());
@@ -250,115 +257,131 @@ void IR::declare_global(const ast::VarDef &vd)
   m_module.globals[vd.name] = std::move(data);
 }
 
-ir::Operand IR::lvalue_operand(ir::Function &fn, ast::Node *n)
+ir::OperandOpt IR::lvalue_operand(ir::Function &fn, ast::Node *n)
 {
-  return match(n,
-    [&](ast::Name id){
+  // The designer behind this explicit return types and shit
+  // should kill themselves because they're just a hindrance to humanity
+  return match<ir::OperandOpt>(n,
+    [&](ast::Name id) -> ir::OperandOpt {
       auto s = fn.scope.lookup(id.name);
       if (!s) {
         report_error(n->loc, "undeclared identifier: '{}'", id.name);
-        return make_imm(0);
+        return std::nullopt;
       }
 
-       return match<ir::Operand>(*s,
+       return match<ir::OperandOpt>(*s, // son of a bitch compiler is addicted to ir::OperandOpt type so give it
          [&](const ir::sym::Auto  &v)  { return ir::operand::Slt{v.slot}; },
          [&](const ir::sym::Param &v)  { return ir::operand::Slt{v.slot}; },
-         [&](const ir::sym::Global &v) { return ir::operand::Glb{id.name}; },
-         [&](const ir::sym::Extrn &v) -> ir::Operand {
+         [&](const ir::sym::Global &v) { return ir::operand::Glb{v.is_vector, id.name}; },
+         [&](const ir::sym::Extrn &v) -> ir::OperandOpt {
            auto g = m_global.lookup(id.name);
-           if (g && std::holds_alternative<ir::sym::Global>(*g)) {
-             return ir::operand::Glb{id.name};
-           } else return ir::operand::Lbl{id.name};
+           if (g) {
+             if (auto it = std::get_if<ir::sym::Global>(&*g); it) {
+               return ir::operand::Glb{it->is_vector, id.name};
+             }
+           }
+           return ir::operand::Lbl{id.name};
          },
          [&](const ir::sym::Function &){
            report_error(n->loc, "cannot take lvalue of function: '{}'", id.name);
-           return make_imm(0);
+           return std::nullopt;
          }
        );
      },
-     [&](ast::Deref d){
+     [&](ast::Deref d) -> ir::OperandOpt {
        return expr_operand(fn, d.operand);
      },
-     [&](auto){
+     [&](auto) -> ir::OperandOpt {
        report_error(n->loc, "lvalue required");
-       return make_imm(0);
+       return std::nullopt;
      }
     );
 }
 
-ir::Operand IR::expr_operand(ir::Function &fn, const ast::Node *n)
+ir::OperandOpt IR::expr_operand(ir::Function &fn, const ast::Node *n)
 {
   return match(n,
-    [&](const ast::FunCall &fc){
+    [&](const ast::FunCall &fc) -> ir::OperandOpt {
       std::vector<ir::Operand> args;
       for (const ast::Node *n : fc.args) {
-        args.push_back(expr_operand(fn, n));
+        auto operand = expr_operand(fn, n);
+        if (operand) args.push_back(*operand);
       }
       if (!std::holds_alternative<ast::Name>(*fc.callee)) {
         report_error(fc.callee->loc, "only functions can be called");
-        return make_imm(0);
+        return std::nullopt;
       }
-      ir::Operand callee = ir::operand::Lbl{std::get<ast::Name>(*fc.callee).name};
+      ir::operand::Nam callee = {std::get<ast::Name>(*fc.callee).name};
 
       return emit_func(fn, callee, std::move(args));
     },
-    [&](const ast::Ternary &t){
+    [&](const ast::Ternary &t)  -> ir::OperandOpt {
       ir::Operand slot = ir::operand::Slt{fn.nslots++};
       generate_ternary(fn, t, slot);
       return emit_load(fn, slot);
     },
-    [&](const ast::Unary &u){
+    [&](const ast::Unary &u) -> ir::OperandOpt {
       auto operand = expr_operand(fn, u.operand);
-      return emit_unary(fn, ir::unary_op_of(u.op), operand);
+      if (!operand) return std::nullopt;
+      return emit_unary(fn, ir::unary_op_of(u.op), *operand);
     },
-    [&](const ast::BinOp &bo){
+    [&](const ast::BinOp &bo) -> ir::OperandOpt {
       auto lhs = expr_operand(fn, bo.lhs);
+      if (!lhs) return std::nullopt;
       auto rhs = expr_operand(fn, bo.rhs);
+      if (!rhs) return std::nullopt;
 
-      return emit_binop(fn, ir::binop_of(bo.op), lhs, rhs);
+      return emit_binop(fn, ir::binop_of(bo.op), *lhs, *rhs);
     },
-    [&](const ast::IncDec &id){
+    [&](const ast::IncDec &id) -> ir::OperandOpt {
       auto loc = lvalue_operand(fn, id.value);
-      ir::Operand old = emit_load(fn, loc);
-      ir::Operand neu = emit_binop(fn, ir::binop_of(id.op), old, make_imm(1));
-      emit_store(fn, loc, neu);
+      if (!loc) return std::nullopt;
+      auto old = emit_load(fn, *loc);
+      auto neu = emit_binop(fn, ir::binop_of(id.op), old, make_imm(1));
+      emit_store(fn, *loc, neu);
       return id.prefix ? neu : old;
     },
-    [&](const ast::Assign &as){
+    [&](const ast::Assign &as) -> ir::OperandOpt {
       auto lhs = lvalue_operand(fn, as.target);
+      if (!lhs) return std::nullopt;
 
-    ir::Operand val;
-    if (as.op == TokenType::Eq) {
-      val = expr_operand(fn, as.value);
-    } else {
-      auto old = emit_load(fn, lhs);
-      ir::Operand rhs = expr_operand(fn, as.value);
-      val = emit_binop(fn, ir::binop_of(as.op), old, rhs);
-    }
+      ir::Operand val;
+      if (as.op == TokenType::Eq) {
+        auto opt = expr_operand(fn, as.value);
+        val = std::move(*opt);
+      } else {
+        auto old = emit_load(fn, *lhs);
+        auto rhs = expr_operand(fn, as.value);
+        if (!rhs) return std::nullopt;
+        val = emit_binop(fn, ir::binop_of(as.op), old, *rhs);
+      }
 
-      emit_store(fn, lhs, val);
+      emit_store(fn, *lhs, val);
       return val;
     },
-    [&](ast::Deref d){
-      return emit_load(fn, expr_operand(fn, d.operand));
+    [&](ast::Deref d) -> ir::OperandOpt {
+      auto res = expr_operand(fn, d.operand);
+      if (!res) return std::nullopt;
+      return emit_load(fn, *res);
     },
-    [&](ast::AddrOf ao){
-      ir::Operand loc = lvalue_operand(fn, ao.operand);
-      if (holds_one_of<ir::operand::Slt, ir::operand::Glb>(loc)) {
-        return emit_addrof(fn, loc);
+    [&](ast::AddrOf ao) -> ir::OperandOpt {
+      auto loc = lvalue_operand(fn, ao.operand);
+      if (!loc) return std::nullopt;
+      if (holds_one_of<ir::operand::Slt, ir::operand::Glb>(*loc)) {
+        return emit_addrof(fn, *loc);
       } else return loc;
     },
-    [&](ast::Name ident){
+    [&](ast::Name ident) -> ir::OperandOpt {
       auto name = ident.name;
 
       auto s = fn.scope.lookup(name);
       if (!s) {
         report_error(n->loc, "undeclared identifier: '{}'", name);
-        return make_imm(0);
+        return std::nullopt;
       }
 
-      return match<ir::Operand>(*s,
-        [&](const one_of<ir::sym::Extrn, ir::sym::Function> auto &) {
+      return match<ir::OperandOpt>(*s,
+        [&](one_of<ir::sym::Extrn, ir::sym::Function> auto const &) {
           return emit_addrof(fn, ir::operand::Lbl{name});
         },
         [&](const ir::sym::Auto &v) {
@@ -371,40 +394,41 @@ ir::Operand IR::expr_operand(ir::Function &fn, const ast::Node *n)
           return emit_load(fn, slot);
         },
         [&](const ir::sym::Global &v) {
-          ir::Operand g = ir::operand::Glb{name};
+          ir::Operand g = ir::operand::Glb{v.is_vector, name};
           return v.is_vector ? emit_addrof(fn, g) : emit_load(fn, g);
         }
       );
     },
-    [&](auto){
+    [&](auto) -> ir::OperandOpt {
       return const_operand(fn.scope, n);
     }
   );
 }
 
-ir::Operand IR::const_operand(const ir::Scope &scope, const ast::Node *n)
+ir::OperandOpt IR::const_operand(const ir::Scope &scope, const ast::Node *n)
 {
-  return match(n,
-    [&](ast::Number num)        { return make_imm(num.value); },
-    [&](ast::Char ch)           { return make_imm(ch.value); },
-    [&](const ast::String &str) { return make_str(str.value); },
-    [&](ast::Name ident) -> ir::Operand {
+  return match<ir::OperandOpt>(n,
+    [&](ast::Number num)        -> ir::OperandOpt { return make_imm(num.value); },
+    [&](ast::Char ch)           -> ir::OperandOpt { return make_imm(ch.value); },
+    [&](const ast::String &str) -> ir::OperandOpt { return make_str(str.value); },
+    [&](ast::Name ident) -> ir::OperandOpt {
       auto name = ident.name;
       auto s = scope.lookup(name);
       if (s) {
-        if (std::holds_alternative<ir::sym::Global>(*s)) {
+        auto it = std::get_if<ir::sym::Global>(&*s);
+        if (!it) {
           report_error(n->loc, "expression is not constant");
-          return make_imm(0);
+          return std::nullopt;
         }
-        return ir::operand::Glb{name};
+        return ir::operand::Glb{it->is_vector, name};
       } else {
         report_error(n->loc, "undeclared identifier: '{}'", name);
-        return make_imm(0);
+        return std::nullopt;
       }
     },
-    [&](const auto &) {
+    [&](const auto &) -> ir::OperandOpt {
       report_error(n->loc, "must be constant");
-      return make_imm(0);
+      return std::nullopt;
     }
   );
 }

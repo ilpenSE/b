@@ -8,6 +8,7 @@
 #include <optional>
 #include <span>
 #include <vector>
+#include <unordered_map>
 
 #define ARCHS \
   X(X86_64, "x86_64") \
@@ -75,6 +76,39 @@ struct Target {
   Arch arch;
   std::string_view sym_prefix{}; // Darwin: '_'
 };
+
+namespace as {
+
+constexpr std::string_view str_prefix = "str";
+constexpr std::string_view glob_prefix = "glob_";
+
+enum class Section {
+  Code, Data, Rodata, Bss,
+};
+
+enum class Width : uint8_t { B8 = 0, B16, B32, B64, Count };
+
+using DataWord = std::variant<int64_t, std::string_view>;
+
+using LabelIdx = size_t;
+
+struct Label {
+  std::string_view name;
+  LabelIdx idx;
+};
+struct Imm { int64_t value; };
+
+using Name = std::string_view;
+struct External { std::string_view name; };
+
+// Sym = value (formats with [])
+// Addr = pure name (formats without [])
+struct StrSym  { int idx; };
+struct StrAddr { int idx; };
+struct GlbSym  { std::string_view name; };
+struct GlbAddr { std::string_view name; };
+
+} // namespace as
 
 namespace codegen {
   template <class RegT>
@@ -165,11 +199,11 @@ namespace codegen {
    */
   template <class RegT>
   struct StackFrame {
-    size_t params_count; // register
-    size_t locals_count;
     size_t stack_params_count;
-    size_t spill_count;
     std::vector<RegT> saved_regs;
+    size_t regparams_count;
+    size_t locals_count;
+    size_t spill_count;
     size_t alignment;
 
     size_t shadow_space;
@@ -178,7 +212,7 @@ namespace codegen {
     bool has_calls;
 
     size_t raw_frame_size() const {
-      return (params_count + locals_count + spill_count) * 8 + outgoing_size;
+      return (regparams_count + locals_count + spill_count) * 8 + outgoing_size;
     }
 
     size_t padding() const {
@@ -190,18 +224,21 @@ namespace codegen {
       return raw_frame_size() + padding();
     }
 
-    // rbp + offset:
-    size_t stack_param_off(size_t i) const {
-      return 16 + shadow_space + 8 * i;
+    // i is index in ir::Function::nslots
+    // nslots => [reg params | stack params | locals (autos)]
+    int slot_offset(size_t i) const {
+      size_t nparams = stack_params_count + regparams_count;
+      bool below_locals = i < nparams;
+      bool above_regparams = regparams_count <= i;
+
+      if (above_regparams && below_locals) return 16 + shadow_space + 8 * (i - regparams_count);
+
+      return -8 * (saved_regs.size() + i - (above_regparams ? stack_params_count : 0) + 1);
     }
 
-    // rbp - offset:
-    size_t slot_offset(size_t i) const {
-      return 8 * (saved_regs.size() + i + 1);
-    }
-
-    size_t spill_offset(size_t i) const {
-      return slot_offset(stack_params_count + locals_count + i);
+    // get offset of specific spill, i is spill's index
+    int spill_offset(size_t i) const {
+      return -8 * (saved_regs.size() + regparams_count + locals_count + i + 1);
     }
   };
 
@@ -210,20 +247,40 @@ namespace codegen {
     int last = -1; // Location where it's last used
     bool crosses_call = false; // If that register crossess "call"s
   };
+
+  constexpr as::Label epilog_lbl{"epilog", 0};
 } // namespace codegen
 
-namespace as {
+namespace x86_64 {
 
-enum class Section {
-  Code, Data, Rodata, Bss,
+#define X86_64_INSTRS \
+  X(mov) \
+  X(lea) \
+  X(push) \
+  X(pop) \
+  X(add) \
+  X(sub) \
+  X(leave) \
+  X(ret) \
+  X(jmp) \
+  X(call) \
+
+enum class Instr {
+#define X(E) E,
+X86_64_INSTRS
+#undef X
 };
 
-enum class Width : uint8_t { B8 = 0, B16, B32, B64, Count };
+constexpr std::string_view to_string(Instr instr)
+{
+  switch (instr) {
+#define X(E) case Instr::E: return #E;
+X86_64_INSTRS
+#undef X
+  }
+  return "<unknown>";
+}
 
-using DataWord = std::variant<int64_t, std::string_view>;
-} // namespace as
-
-namespace x86_64 {
 struct Reg {
   uint16_t id = 0;
   as::Width width = as::Width::B64;
@@ -264,26 +321,23 @@ struct Reg {
   };
 };
 
-struct Imm { int64_t value; };
-
-struct StrSym { int idx; };
-struct GlbSym { std::string_view name; };
-
-struct Sym {
-  std::string_view name;
-  int64_t off;
-};
-
 struct Mem {
   std::optional<Reg> base;
   std::optional<Reg> index;
   uint8_t scale = 1;
   int32_t disp = 0;
-  std::optional<Sym> sym;
   as::Width width = as::Width::B64;
 };
 
-using Operand = std::variant<Reg, Imm, Mem, Sym, StrSym, GlbSym>;
+using OperandVariant = std::variant<Reg, Mem, as::Imm, as::StrSym, as::StrAddr, as::GlbSym, as::GlbAddr, as::Label, as::Name, as::External>;
+
+struct Operand : OperandVariant {
+  using OperandVariant::OperandVariant;
+  using OperandVariant::operator=;
+
+  bool is_mem() const
+  { return holds_one_of<as::GlbSym, as::StrSym, Mem, as::External>(*this); }
+};
 
 using ABI = codegen::ABI<Reg>;
 
@@ -340,31 +394,22 @@ using StackFrame = codegen::StackFrame<Reg>;
 } // namespace x86_64
 
 // SPECIALIZATIONS
+SPECIALIZE_SV_FORMATTER_FOR(x86_64::Instr);
 SPECIALIZE_FORMATTER_FOR(x86_64::Reg, "{}", val.name())
-SPECIALIZE_FORMATTER_FOR(x86_64::StrSym, "[str{}]", val.idx)
-SPECIALIZE_FORMATTER_FOR(x86_64::GlbSym, "[glob_{}]", val.name)
-SPECIALIZE_FORMATTER_FOR(x86_64::Imm, "{}", val.value)
+SPECIALIZE_FORMATTER_FOR(as::StrSym, "[{}{}]", as::str_prefix, val.idx)
+SPECIALIZE_FORMATTER_FOR(as::StrAddr, "[{}{}]", as::str_prefix, val.idx)
+SPECIALIZE_FORMATTER_FOR(as::GlbSym, "[{}{}]", as::glob_prefix, val.name)
+SPECIALIZE_FORMATTER_FOR(as::GlbAddr, "[{}{}]", as::glob_prefix, val.name)
+SPECIALIZE_FORMATTER_FOR(as::Imm, "{}", val.value)
+SPECIALIZE_FORMATTER_FOR(as::External, "[{}]", val.name)
 
 template <>
-struct std::formatter<x86_64::Sym> : std::formatter<std::string> {
-  auto format(const x86_64::Sym &sym, std::format_context &ctx) const {
+struct std::formatter<as::Label> : std::formatter<std::string_view> {
+  auto format(const as::Label &lbl, std::format_context &ctx) const {
     auto out = ctx.out();
-    out = std::format_to(out, "[");
-
-    bool has_term = false;
-    auto add = [&]<typename... Args>(std::format_string<Args...> fmt, Args &&...args){
-      if (has_term) out = std::format_to(out, " + ");
-      out = std::format_to(out, fmt, std::forward<Args>(args)...);
-      has_term = true;
-    };
-
-    add("{}", sym.name);
-
-    if (sym.off) {
-      if (sym.off > 0) add("{}", sym.off);
-      else { has_term = false; add("-{}", -sym.off); }
-    }
-    return std::format_to(out, "]");
+    out = std::format_to(out, ".L{}", lbl.name);
+    if (lbl.idx != 0) out = std::format_to(out, "_{}", lbl.idx);
+    return out;
   }
 };
 
@@ -381,7 +426,6 @@ struct std::formatter<x86_64::Mem> : std::formatter<std::string> {
       has_term = true;
     };
 
-    if (mem.sym) add("{}", mem.sym->name);
     if (mem.base) add("{}", *mem.base);
 
     if (mem.index) {

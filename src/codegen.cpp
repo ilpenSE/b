@@ -1,4 +1,5 @@
 #include "codegen.hpp"
+#include "types.hpp"
 
 std::string Codegen::generate()
 {
@@ -17,21 +18,18 @@ std::string Codegen::generate()
   m_dialect->section(as::Section::Code);
   for (const auto &[name, fn] : m_ir.functions) {
     m_dialect->global(name);
-    m_dialect->label(name);
+    m_dialect->block(name);
 
     gen_func_prolog(fn);
     for (size_t i = 0; const auto &b : fn.blocks) {
-      // TODO: Dont generate unreachable blocks, implement proper control flow analyzer
-      if (b.label == "fn.unreachable") break;
-      if (i != 0) {
-        m_asm += ".L";
-        m_dialect->label(b.label);
-      }
-      for (const auto &op : b.ops) {
-        emit_op(fn, op);
-      }
-      i++;
+      // TODO: implement proper control flow analyzer
+      //if (b.label == "fn.unreachable") continue;
+
+      as::Label lbl = {b.label, i};
+      if (i++ != 0) m_dialect->label(lbl); // No need to generate entry block
+      for (const auto &op : b.ops) emit_op(fn, lbl, op);
     }
+    m_dialect->label(codegen::epilog_lbl);
     gen_func_epilog();
   }
 
@@ -43,19 +41,19 @@ std::string Codegen::generate()
       zero_globals[name] = std::move(gd);
       continue;
     }
-    m_dialect->label(std::format("glob_{}", name));
+    m_dialect->block(std::format("{}{}", as::glob_prefix, name));
     m_dialect->data_words(gd.inits, gd.words);
   }
 
   m_dialect->section(as::Section::Bss);
   for (const auto &[name, gd] : zero_globals) {
-    m_dialect->label(std::format("glob_{}", name));
+    m_dialect->block(std::format("{}{}", as::glob_prefix, name));
     m_dialect->reserve(as::Width::B64, gd.words);
   }
 
   m_dialect->section(as::Section::Rodata);
   for (size_t i = 0; const auto &str : m_ir.strings) {
-    m_dialect->label(std::format("str{}", i));
+    m_dialect->block(std::format("{}{}", as::str_prefix,int(i)));
     m_dialect->data_bytes(reinterpret_cast<const uint8_t *>(str.c_str()), str.size() + 1);
     i++;
   }

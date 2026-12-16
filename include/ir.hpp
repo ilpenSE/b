@@ -86,11 +86,12 @@ using BlockIdx = int;
 #define OPERANDS \
   X(Reg, int idx = 0; ) \
   X(Imm, int64_t imm = 0; ) \
-  X(Glb, std::string_view name{}; ) \
+  X(Glb, bool is_vector = false; std::string_view name{}; ) \
   X(Slt, int idx = 0; ) \
   X(Str, int idx = 0; ) \
   X(Lbl, std::string_view name{}; ) \
   X(Blk, BlockIdx idx = 0; ) \
+  X(Nam, std::string_view name{}; ) \
 
 namespace operand {
 #define X(S, ...) \
@@ -115,7 +116,7 @@ struct Operand : OperandVariant {
 
   std::string to_string() const {
     return match(this,
-      [&](const one_of<ir::operand::Lbl, ir::operand::Glb> auto &v) {
+      [&](const one_of<ir::operand::Nam, ir::operand::Lbl, ir::operand::Glb> auto &v) {
         return std::format("{}({})", v.to_string(), v.name);
       },
       [&](const ir::operand::Imm &v) { return std::format("Imm({})", v.imm); },
@@ -187,15 +188,15 @@ BINOPS
 
 #define OPS \
   X(None,   ) \
-  X(Load,   Operand dst, src; ) \
+  X(Load,   ir::operand::Reg dst; Operand src; ) \
   X(Store,  Operand dst, src; ) \
-  X(Call,   Operand retval, callee; std::vector<Operand> args; ) \
+  X(Call,   ir::operand::Reg retval; ir::operand::Nam callee; std::vector<ir::Operand> args; ) \
   X(Ret,    Operand value; ) \
-  X(AddrOf, Operand dst, value; ) \
-  X(Binary, BinOp type; Operand dst, lhs, rhs; ) \
-  X(Unary,  UnaryOp type; Operand dst, value; ) \
-  X(Jmp,    Operand block; ) \
-  X(Br,     Operand cond, then_b, else_b; ) \
+  X(AddrOf, ir::operand::Reg dst; Operand value; ) \
+  X(Binary, BinOp type;   ir::operand::Reg dst; Operand lhs, rhs; ) \
+  X(Unary,  UnaryOp type; ir::operand::Reg dst; Operand value; ) \
+  X(Jmp,    ir::operand::Blk block; ) \
+  X(Br,     Operand cond; ir::operand::Blk then_b, else_b; ) \
 
 #define X(StName, ...) struct StName { __VA_ARGS__ };
 OPS
@@ -362,6 +363,9 @@ struct Module {
   // Converts IR to human-readable string
   std::string to_string(size_t indent = 4) const;
 };
+
+using OperandOpt = std::optional<Operand>;
+
 } // namespace ir
 
 class IR {
@@ -394,8 +398,9 @@ class IR {
     auto end_b = fn.new_block("cond.end");
 
     auto condition = expr_operand(fn, cond);
+    if (!condition) return;
 
-    emit(fn, ir::Br{.cond=condition,
+    emit(fn, ir::Br{.cond=std::move(*condition),
                     .then_b=make_block(then_b),
                     .else_b=make_block(else_case ? else_b : end_b)});
 
@@ -414,47 +419,47 @@ class IR {
 
   // Makers for operand
   ir::Operand make_str(const std::string &str);
-  ir::Operand make_block(int idx)
-  { return ir::operand::Blk{idx}; }
+  ir::operand::Blk make_block(int idx)
+  { return {idx}; }
 
-  ir::Operand const_operand(const ir::Scope &scope, const ast::Node *n);
-  ir::Operand expr_operand(ir::Function &fn, const ast::Node *n);
-  ir::Operand lvalue_operand(ir::Function &fn, ast::Node *n);
+  ir::OperandOpt const_operand(const ir::Scope &scope, const ast::Node *n);
+  ir::OperandOpt expr_operand(ir::Function &fn, const ast::Node *n);
+  ir::OperandOpt lvalue_operand(ir::Function &fn, ast::Node *n);
 
-  ir::Operand new_reg(ir::Function &fn)
-  { return ir::operand::Reg{fn.next_reg++}; }
+  ir::operand::Reg new_reg(ir::Function &fn)
+  { return {fn.next_reg++}; }
 
   ir::Operand emit_binop(ir::Function &fn, ir::BinOp op, const ir::Operand &lhs, const ir::Operand &rhs)
   {
-    ir::Operand dst = new_reg(fn);
+    auto dst = new_reg(fn);
     emit(fn, ir::Binary{.type=op, .dst=dst, .lhs=lhs, .rhs=rhs});
     return dst;
   }
 
   ir::Operand emit_unary(ir::Function &fn, ir::UnaryOp op, const ir::Operand &s)
   {
-    ir::Operand dst = new_reg(fn);
+    auto dst = new_reg(fn);
     emit(fn, ir::Unary{.type=op, .dst=dst, .value=s});
     return dst;
   }
 
   ir::Operand emit_load(ir::Function &fn, const ir::Operand &s)
   {
-    ir::Operand dst = new_reg(fn);
+    auto dst = new_reg(fn);
     emit(fn, ir::Load{.dst=dst, .src=s});
     return dst;
   }
 
   ir::Operand emit_addrof(ir::Function &fn, const ir::Operand &s)
   {
-    ir::Operand dst = new_reg(fn);
+    auto dst = new_reg(fn);
     emit(fn, ir::AddrOf{.dst=dst, .value=s});
     return dst;
   }
 
-  ir::Operand emit_func(ir::Function &fn, const ir::Operand &callee, std::vector<ir::Operand> &&args)
+  ir::Operand emit_func(ir::Function &fn, ir::operand::Nam callee, std::vector<ir::Operand> &&args)
   {
-    ir::Operand retval = new_reg(fn);
+    auto retval = new_reg(fn);
     emit(fn, ir::Call{.retval=retval, .callee=callee, .args=std::move(args)});
     return retval;
   }
@@ -472,18 +477,18 @@ class IR {
   { emit_jmp_if_open(func, make_block(idx)); }
 
   // Operand versions
-  void emit_jmp(ir::Function &func, const ir::Operand &block)
+  void emit_jmp(ir::Function &func, ir::operand::Blk block)
   { emit(func, ir::Jmp{.block=block}); }
-  void emit_jmp_if_open(ir::Function &func, const ir::Operand &block)
+  void emit_jmp_if_open(ir::Function &func, ir::operand::Blk block)
   { if (!func.is_terminated()) emit_jmp(func, block); }
 
   void emit_ret(ir::Function &func, const ir::Operand &o)
   { emit(func, ir::Ret{.value=o}); }
 
   // Br with BlockIdx and Operand except condition, it's always Operand
-  void emit_br(ir::Function &func, const ir::Operand &c, const ir::BlockIdx &t, const ir::BlockIdx &e)
+  void emit_br(ir::Function &func, const ir::Operand &c, ir::BlockIdx t, ir::BlockIdx e)
   { emit(func, ir::Br{.cond=c, .then_b=make_block(t), .else_b=make_block(e)}); }
-  void emit_br(ir::Function &func, const ir::Operand &c, const ir::Operand &t, const ir::Operand &e)
+  void emit_br(ir::Function &func, const ir::Operand &c, ir::operand::Blk t, ir::operand::Blk e)
   { emit(func, ir::Br{.cond=c, .then_b=t, .else_b=e}); }
 
   struct ReportErrorOpts {

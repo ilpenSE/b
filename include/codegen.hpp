@@ -27,7 +27,7 @@ protected:
 
   virtual void gen_func_prolog(const ir::Function &fn) = 0;
   virtual void gen_func_epilog() = 0;
-  virtual void emit_op(const ir::Function &fn, const ir::Op &op) = 0;
+  virtual void emit_op(const ir::Function &fn, as::Label label, const ir::Op &op) = 0;
 
   std::vector<codegen::Interval> compute_intervals(const ir::Function &fn);
 
@@ -40,7 +40,10 @@ protected:
     std::vector<RegT> free_caller(abi->allocatable_caller.begin(), abi->allocatable_caller.end());
     std::vector<RegT> free_callee(abi->callee_saved.begin(), abi->callee_saved.end());
     std::vector<int> active;
-    int spill_count = 0;
+    std::vector<int> spills;
+
+    // Test case for spills
+    if (std::getenv("B_NO_REGS")) { free_caller.clear(); free_callee.clear(); }
 
     std::vector<int> order(fn.next_reg); // reg index -> def count
     std::iota(order.begin(), order.end(), 0);
@@ -69,11 +72,15 @@ protected:
           sf.saved_regs.push_back(*r);
         active.push_back(v);
       } else {
-        loc[v] = MemT{.base=rbp, .disp = -8 * (fn.nslots + ++spill_count)};
+        spills.push_back(v);
       }
     }
 
-    sf.spill_count = spill_count;
+    for (size_t i = 0; i < spills.size(); i++) {
+      loc[spills[i]] = MemT{.base=rbp, .disp = sf.spill_offset(i)};
+    }
+    sf.spill_count = spills.size();
+
     return loc;
   }
 

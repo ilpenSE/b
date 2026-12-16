@@ -60,10 +60,10 @@ void Fasm::data_int(Width w, int64_t value)
 { indent(); emitln("{} {}", k_define[int(w)], value); }
 
 void Fasm::data_strsym(int idx)
-{ indent(); emitln("dq str{}", idx); }
+{ indent(); emitln("dq {}{}", as::str_prefix, idx); }
 
-void Fasm::data_sym(std::string_view name)
-{ indent(); emitln("dq {}", name); }
+void Fasm::data_glbsym(std::string_view name)
+{ indent(); emitln("dq {}{}", as::glob_prefix, name); }
 
 void Fasm::reserve(Width w, size_t n)
 { indent(); emitln("{} {}", k_reserve[int(w)], n); }
@@ -71,15 +71,33 @@ void Fasm::reserve(Width w, size_t n)
 std::string_view Fasm::size_prefix(Width w) const
 { return k_size[int(w)]; }
 
-void Fasm::mov(const x86_64::Operand &dst, const x86_64::Operand &src)
+void Fasm::instr(x86_64::Instr instr)
+{ indent(); emitln("{}", instr); }
+
+void Fasm::instr(x86_64::Instr instr, const x86_64::Operand &operand)
 {
   indent();
-  emit("mov ");
-  if (holds_one_of<x86_64::Mem>(dst)) {
-    auto m = std::get<x86_64::Mem>(dst);
-    emit("{} {}", size_prefix(m.width), m);
-  } else emit("{}", dst);
-  emitln(", {}", src);
+  emit("{} ", instr);
+  if (auto l = std::get_if<as::Label>(&operand); l) {
+    emitln("{}", *l);
+  } else emitln("{}", operand);
+}
+
+void Fasm::instr(x86_64::Instr instr, const x86_64::Operand &dst, const x86_64::Operand &src)
+{
+  indent();
+  emit("{} ", instr);
+
+  // mov <size_prefix> <dst> <src> specification
+  if (instr == x86_64::Instr::mov) {
+    auto prefix_size = match<Width>(dst,
+                                    [&](x86_64::Mem m){ return m.width; },
+                                    [&](one_of<as::GlbSym, as::StrSym>auto const &){ return Width::B64; },
+                                    [&](auto&){ return Width::Count; });
+    if (prefix_size != Width::Count) emit("{} ", size_prefix(prefix_size));
+  }
+
+  emitln("{}, {}", dst, src);
 }
 
 void Fasm::data_words(std::span<const ir::Operand> words, size_t total)
@@ -92,13 +110,13 @@ void Fasm::data_words(std::span<const ir::Operand> words, size_t total)
       const auto &o = words[j];
 
       match(o,
-        [&](ir::operand::Imm v){ format_append(*out, "{}", v.imm); },
-        [&](ir::operand::Str v){ format_append(*out, "str{}", v.idx); },
+        [&](ir::operand::Imm v){ emit("{}", v.imm); },
+        [&](ir::operand::Str v){ emit("{}{}", as::str_prefix, v.idx); },
         [&](ir::operand::Glb v) {
           // Original B: "Initialization with a name initializes the external to the address of that name"
           // x 1;
           // y x; -> y holds pointer to x
-          data_sym(v.name);
+          emit("{}{}", as::glob_prefix, v.name);
         },
         [&](const auto&){}
       );
@@ -154,8 +172,15 @@ void Fasm::footer()
 void Fasm::global(std::string_view sym)
 { emitln("public {}", sym); }
 
-void Fasm::label(std::string_view sym)
-{ emitln("{}:", sym); }
+void Fasm::label(Label label)
+{
+  emit(".L{}", label.name);
+  if (label.idx != 0) emit("_{}", label.idx);
+  emitln(":");
+}
+
+void Fasm::block(std::string_view block)
+{ emitln("{}:", block); }
 
 // FASM END
 

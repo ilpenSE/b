@@ -94,7 +94,7 @@ Token Lexer::read_number()
 Token Lexer::read_ident()
 {
   size_t old_row = m_row, old_col = m_col, old_cur = m_cur;
-  while (std::isalnum((unsigned char)peek())) advance();
+  while (std::isalnum((unsigned char)peek()) || peek() == '_') advance();
   return Token{
     .type=TokenType::Ident,
     .lexeme=m_buf.substr(old_cur, m_cur - old_cur),
