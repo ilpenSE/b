@@ -6,7 +6,7 @@ show(x) {
 }
 
 main() {
-  auto x, pX;
+  auto x, pX, ppX;
   x = 'a';
   show(x);
 
@@ -18,6 +18,10 @@ main() {
   *pX = 'b';
   show(*pX);
   show(x); /* This should show b too */
+
+  ppX = &pX;
+  show(*ppX); /* shows pX itself which is x's address */
+  show(**ppX); /* shows value of x */
 
   /* Taking address of dereference folds to itself in terms of optimization */
   pX = &*pX;

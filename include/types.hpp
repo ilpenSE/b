@@ -77,6 +77,89 @@ struct Target {
   std::string_view sym_prefix{}; // Darwin: '_'
 };
 
+#define DIAG_LEVELS \
+  X(error) \
+  X(note) \
+  X(warning) \
+
+enum class DiagLevel {
+#define X(E) E,
+DIAG_LEVELS
+#undef X
+};
+
+constexpr std::string_view to_string(DiagLevel lvl)
+{
+  switch (lvl) {
+#define X(E) case DiagLevel::E: return #E;
+DIAG_LEVELS
+#undef X
+  }
+  return "control reaches end of non-void function";
+}
+
+SPECIALIZE_SV_FORMATTER_FOR(DiagLevel);
+
+struct Location {
+  size_t row = 0, col = 0;
+};
+
+SPECIALIZE_FORMATTER_FOR(Location, "Location{{.row={},.col={}}}", val.row, val.col);
+
+struct File {
+  std::string name;
+  std::string content;
+  std::vector<size_t> line_starts;
+  size_t nerr = 0;
+
+  void index_lines() {
+    line_starts.push_back(0);
+    for (size_t i = 0; i < content.size(); i++)
+      if (content[i] == '\n') line_starts.push_back(i + 1);
+  }
+
+  std::string_view line(size_t row) const {
+    if (row >= line_starts.size()) return {};
+    std::string_view c = content;
+    size_t b = line_starts[row];
+    size_t e = (row + 1 < line_starts.size()) ? line_starts[row + 1] : c.size();
+    while (e > b && (c[e - 1] == '\n' || c[e - 1] == '\r')) e--;
+    return c.substr(b, e - b);
+  }
+
+  struct ReportErrorOpts {
+    Location loc{};
+    size_t off = 0, len = 1;
+  };
+
+  template <typename... Args>
+  void diag(DiagLevel level, ReportErrorOpts opts, std::format_string<Args...> fmt, Args &&...args)
+  {
+    std::string msg = std::format(fmt, std::forward<Args>(args)...);
+
+    auto l = line(opts.loc.row);
+    eprintln("{}:{}:{}: {}: {}", name, opts.loc.row + 1, opts.loc.col + 1, level, msg);
+    eprintln("{:5} | {}", opts.loc.row + 1, l);
+    eprintln("      | {}{}", std::string(opts.loc.col + opts.off, ' '), std::string(std::max<size_t>(opts.len, 1), '^'));
+    nerr++;
+  }
+
+  template <typename... Args>
+  void diag(DiagLevel level, std::format_string<Args...> fmt, Args &&...args)
+  { diag(level, {}, fmt, std::forward<Args>(args)...); }
+
+#define X(E) \
+  template <typename... Args> \
+  void diag_##E(ReportErrorOpts opts, std::format_string<Args...> fmt, Args &&...args) \
+  { diag(DiagLevel::E, opts, fmt, std::forward<Args>(args)...); } \
+  template <typename... Args> \
+  void diag_##E(std::format_string<Args...> fmt, Args &&...args) \
+  { diag(DiagLevel::E, {}, fmt, std::forward<Args>(args)...); }
+
+DIAG_LEVELS
+#undef X
+};
+
 namespace as {
 
 constexpr std::string_view str_prefix = "str";

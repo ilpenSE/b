@@ -6,6 +6,8 @@
 #include <string>
 #include <variant>
 #include <cstdint>
+#include "types.hpp"
+#include <set>
 
 #define KEYWORDS \
   X(None, "none") \
@@ -121,8 +123,8 @@ struct VarDef {
 };
 
 struct Program {
-  std::vector<FunDef> functions;
-  std::vector<VarDef> globals;
+  std::unordered_map<std::string_view, FunDef> functions;
+  std::unordered_map<std::string_view, VarDef> globals;
 
   Program() = default;
   DISABLE_COPY(Program)
@@ -192,32 +194,28 @@ constexpr bool is_expr(const Node *n)
 
 class Parser {
   Lexer &m_l;
-  const File &m_tu;
+  File &m_tu;
   Token m_tok; // current token / cursor
   Token m_next; // next token / lookahead
-  size_t m_nerr = 0;
-
-  struct ReportErrorOpts {
-    std::optional<Location> loc = std::nullopt;
-    size_t off = 0, len = 1;
-  };
+  size_t m_pos = 0;
 
   template <typename... Args>
-  void report_error(ReportErrorOpts opts, std::format_string<Args...> fmt, Args &&...args)
-  {
-    std::string msg = std::format(fmt, std::forward<Args>(args)...);
-    Location eloc = opts.loc ? *opts.loc : m_tok.loc;
-
-    auto l = m_tu.line(eloc.row);
-    eprintln("{}:{}:{}: error: {}", m_tu.name, eloc.row + 1, eloc.col, msg);
-    eprintln("{:5} | {}", eloc.row + 1, l);
-    eprintln("      | {}{}", std::string(eloc.col + opts.off, ' '), std::string(std::max<size_t>(opts.len, 1), '^'));
-    m_nerr++;
-  }
+  void diag(DiagLevel level, std::format_string<Args...> fmt, Args &&...args)
+  { m_tu.diag(level, {.loc=m_tok.loc}, fmt, std::forward<Args>(args)...); }
 
   template <typename... Args>
-  void report_error(std::format_string<Args...> fmt, Args &&...args)
-  { report_error({}, fmt, std::forward<Args>(args)...); }
+  void diag(DiagLevel level, File::ReportErrorOpts opts, std::format_string<Args...> fmt, Args &&...args)
+  { m_tu.diag(level, opts, fmt, std::forward<Args>(args)...); }
+
+#define X(E) \
+  template <typename... Args> \
+  void diag_##E(File::ReportErrorOpts opts, std::format_string<Args...> fmt, Args &&...args) \
+  { diag(DiagLevel::E, opts, fmt, std::forward<Args>(args)...); } \
+  template <typename... Args> \
+  void diag_##E(std::format_string<Args...> fmt, Args &&...args) \
+  { diag(DiagLevel::E, {.loc=m_tok.loc}, fmt, std::forward<Args>(args)...); }
+DIAG_LEVELS
+#undef X
 
   bool expect(TokenType type)
   {
@@ -232,7 +230,7 @@ class Parser {
   }
 
   void consume()
-  { m_tok = m_next; m_next = m_l.next(); }
+  { m_tok = m_next; m_next = m_l.next(); m_pos++; }
 
   std::string escape_chars(Token lit);
   uint64_t pack_chars(std::string_view sv);
@@ -272,9 +270,7 @@ class Parser {
   ast::Node *parse_switch();
   ast::Node *parse_case();
 public:
-  Parser(Lexer &lexer, const File &f) : m_l(lexer), m_tu(f) { consume(); consume(); }
+  Parser(Lexer &lexer, File &f) : m_l(lexer), m_tu(f) { consume(); consume(); }
 
   ast::Program parse_program();
-
-  auto error_count() const { return m_nerr; }
 };

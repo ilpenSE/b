@@ -15,7 +15,7 @@ namespace ir {
   X(Param,    int slot = -1;) \
 
 namespace sym {
-#define X(S, ...) struct S { Location loc; __VA_ARGS__ };
+#define X(S, ...) struct S { __VA_ARGS__ };
 SYMBOLS
 #undef X
 }
@@ -30,6 +30,8 @@ SYMBOLS
 struct Symbol : SymbolVariant {
   using variant::variant;
   using variant::operator=;
+
+  Location loc;
 };
 
 using Symbols = std::unordered_map<std::string_view, Symbol>;
@@ -45,7 +47,8 @@ struct Scope {
         on_collision(loc, name);
         continue;
       }
-      symbols[name] = ir::sym::Extrn{.loc=loc};
+      symbols[name] = ir::sym::Extrn{};
+      symbols[name].loc = loc;
     }
   }
 
@@ -61,10 +64,12 @@ struct Scope {
         on_collision(loc, name);
         continue;
       }
+      auto &s = symbols[name];
       if (size) {
-        symbols[name] = ir::sym::Auto{.loc=loc, .size=*size, .slot=nslots};
+        s = ir::sym::Auto{.size=*size, .slot=nslots};
         nslots += *size;
-      } else symbols[name] = ir::sym::Auto{.loc=loc, .slot=nslots++};
+      } else s = ir::sym::Auto{.slot=nslots++};
+      s.loc = loc;
     }
   }
 
@@ -151,6 +156,7 @@ struct GlobalData {
   bool is_vector;
   size_t words;
   std::vector<Operand> inits;
+  Location loc;
 };
 
 #define UNARYOPS \
@@ -327,9 +333,14 @@ struct Label {
   Location loc{};
 };
 
+struct Case {
+  BlockIdx idx;
+  Location loc{};
+};
+
 struct Switch {
-  std::unordered_map<int64_t /* value */, BlockIdx> cases;
-  BlockIdx end_b;
+  std::unordered_map<int64_t /* value */, Case> cases;
+  Case end_b;
 };
 
 // Move-only, DO NOT COPY!!
@@ -391,13 +402,11 @@ using OperandOpt = std::optional<Operand>;
 } // namespace ir
 
 class IR {
-  const File &m_tu;
+  File &m_tu;
   ir::Module m_module{};
   ir::Scope m_global{};
-  size_t m_nerr = 0;
 
-  void generate_func(const ast::FunDef &func);
-  void declare_global(const ast::VarDef &var);
+  void define_global(const ast::VarDef &var);
   void define_function(const ast::FunDef &func);
   void generate_stmt      (ir::Function &fn, const ast::Node *stmt);
   void generate_ifstmt    (ir::Function &fn, const ast::IfStmt &s);
@@ -513,34 +522,31 @@ class IR {
   void emit_br(ir::Function &func, const ir::Operand &c, ir::operand::Blk t, ir::operand::Blk e)
   { emit(func, ir::Br{.cond=c, .then_b=t, .else_b=e}); }
 
-  struct ReportErrorOpts {
-    size_t off = 0, len = 1;
-  };
+  template <typename... Args>
+  void diag(DiagLevel level, Location loc, std::format_string<Args...> fmt, Args &&...args)
+  { m_tu.diag(level, {.loc=loc}, fmt, std::forward<Args>(args)...); }
 
   template <typename... Args>
-  void report_error(Location loc, ReportErrorOpts opts, std::format_string<Args...> fmt, Args &&...args)
-  {
-    std::string msg = std::format(fmt, std::forward<Args>(args)...);
+  void diag(DiagLevel level, File::ReportErrorOpts opts, std::format_string<Args...> fmt, Args &&...args)
+  { m_tu.diag(level, opts, fmt, std::forward<Args>(args)...); }
 
-    auto l = m_tu.line(loc.row);
-    eprintln("{}:{}:{}: error: {}", m_tu.name, loc.row + 1, loc.col, msg);
-    eprintln("{:5} | {}", loc.row + 1, l);
-    eprintln("      | {}{}", std::string(loc.col + opts.off, ' '), std::string(std::max<size_t>(opts.len, 1), '^'));
-    m_nerr++;
-  }
-
-  template <typename... Args>
-  void report_error(Location loc, std::format_string<Args...> fmt, Args &&...args)
-  { report_error(loc, {}, fmt, std::forward<Args>(args)...); }
+#define X(E)                                                                                 \
+  template <typename... Args>                                                                \
+  void diag_##E(File::ReportErrorOpts opts, std::format_string<Args...> fmt, Args &&...args) \
+  { diag(DiagLevel::E, opts, fmt, std::forward<Args>(args)...); }                            \
+  template <typename... Args>                                                                \
+  void diag_##E(Location loc, std::format_string<Args...> fmt, Args &&...args)               \
+  { diag(DiagLevel::E, loc, fmt, std::forward<Args>(args)...); }
+DIAG_LEVELS
+#undef X
 
 public:
-  IR(const File &f) : m_tu(f) {}
+  IR(File &f) : m_tu(f) {}
 
   static ir::Operand make_imm(int64_t val) {
     return ir::operand::Imm{val};
   }
 
-  auto error_count() { return m_nerr; }
   std::pair<const ir::Module &, const ir::Scope &> generate(const ast::Program &program);
 
   DISABLE_COPY(IR)

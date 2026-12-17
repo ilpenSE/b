@@ -67,6 +67,11 @@ Token Lexer::read_string(char indicator)
 {
   size_t old_row = m_row, old_col = m_col, old_cur = m_cur;
   while (peek() != indicator) {
+    if (m_cur >= m_buf.size()) {
+      diag_error(old_row, old_col, "unterminated {} literal",
+                 indicator == '"' ? "string" : "character");
+      return {.type=TokenType::None, .loc={.row=old_row, .col=old_col}};
+    }
     // blindly skip any char after escape char
     if (peek() == '*') advance();
     advance();
@@ -112,7 +117,7 @@ void Lexer::skip_comments_or_whitespaces()
       advance(); advance(); // skip '/*'
       while (1) {
         if (m_cur >= m_buf.size()) {
-          report_error(start_row, start_col, "unclosed comment");
+          diag_error(start_row, start_col, "unclosed comment");
           break;
         }
         if (m_buf[m_cur] == '*'
@@ -163,7 +168,7 @@ Token Lexer::next()
   Token t = {.type=TokenType::None, .lexeme=m_buf.substr(m_cur, 1),
              .loc={.row=m_row, .col=m_col}};
   advance();
-  report_error("unexpected characeter '{}'", t.lexeme);
+  diag_error("unexpected characeter '{}'", t.lexeme);
   return t;
 }
 

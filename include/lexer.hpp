@@ -1,13 +1,8 @@
 #pragma once
 #include "common.hpp"
+#include "types.hpp"
 #include <format>
 #include <cstddef>
-
-struct Location {
-  size_t row = 0, col = 0;
-};
-
-SPECIALIZE_FORMATTER_FOR(Location, "Location{{.row={},.col={}}}", val.row, val.col);
 
 enum class TokenType {
   // Single character tokens
@@ -91,7 +86,7 @@ struct Token {
 };
 
 class Lexer {
-  const File &m_tu;
+  File &m_tu;
   std::string_view m_buf{};
   size_t m_row = 0, m_col = 0, m_cur = 0;
 
@@ -104,21 +99,29 @@ class Lexer {
   char peek();
 
   template <typename... Args>
-  void report_error(size_t row, size_t col, std::format_string<Args...> fmt, Args &&...args)
-  {
-    std::string msg = std::format(fmt, std::forward<Args>(args)...);
-    auto l = m_tu.line(row);
-    eprintln("{}:{}:{}: error: {}", m_tu.name, row + 1, col, msg);
-    eprintln("{:5} | {}", row + 1, l);
-    eprintln("      | {:>{}}", "^", col);
-  }
+  void diag(DiagLevel level, size_t row, size_t col, std::format_string<Args...> fmt, Args &&...args)
+  { m_tu.diag(level, {.loc={row, col}}, fmt, std::forward<Args>(args)...); }
 
   template <typename... Args>
-  void report_error(std::format_string<Args...> fmt, Args &&...args)
-  { report_error(m_row, m_col, fmt, std::forward<Args>(args)...); }
+  void diag(DiagLevel level, File::ReportErrorOpts opts, std::format_string<Args...> fmt, Args &&...args)
+  { m_tu.diag(level, opts, fmt, std::forward<Args>(args)...); }
+
+#define X(E)                                                                                 \
+  template <typename... Args>                                                                \
+  void diag_##E(File::ReportErrorOpts opts, std::format_string<Args...> fmt, Args &&...args) \
+  { diag(DiagLevel::E, opts, fmt, std::forward<Args>(args)...); }                            \
+  template <typename... Args>                                                                \
+  void diag_##E(size_t row, size_t col, std::format_string<Args...> fmt, Args &&...args)     \
+  { diag(DiagLevel::E, row, col, fmt, std::forward<Args>(args)...); }                        \
+  template <typename... Args>                                                                \
+  void diag_##E(std::format_string<Args...> fmt, Args &&...args)                             \
+  { diag(DiagLevel::E, m_row, m_col, fmt, std::forward<Args>(args)...); }
+
+DIAG_LEVELS
+#undef X
 
 public:
-  Lexer(const File &f) : m_tu(f), m_buf(f.content) {}
+  Lexer(File &f) : m_tu(f), m_buf(f.content) {}
 
   Token next();
 };

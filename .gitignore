@@ -1,2 +1,8 @@
 /*build*/
 .cache
+*.o
+*.obj
+*.out
+*.s
+*.ir
+*.ast

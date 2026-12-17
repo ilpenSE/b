@@ -3,12 +3,21 @@
 
 std::pair<const ir::Module &, const ir::Scope &> IR::generate(const ast::Program &program)
 {
-  for (const ast::FunDef &fun : program.functions)
-    m_global.symbols[fun.name] = ir::sym::Function{.loc=fun.loc};
+  for (const auto &[name, fun] : program.functions) {
+    auto &s = m_global.symbols[name];
+    s = ir::sym::Function{};
+    s.loc = fun.loc;
+  }
 
-  for (const ast::VarDef &var : program.globals)   declare_global(var);
+  for (const auto &[name, var] : program.globals) {
+    auto &s = m_global.symbols[name];
+    s = ir::sym::Global{.is_vector=var.is_vector};
+    s.loc = var.loc;
+  }
 
-  for (const ast::FunDef &fun : program.functions) define_function(fun);
+  for (const auto &[_, var] : program.globals)   define_global(var);
+
+  for (const auto &[_, fun] : program.functions) define_function(fun);
 
   return {m_module, m_global};
 }
@@ -20,10 +29,13 @@ void IR::define_function(const ast::FunDef &fn)
 
   for (auto &[name, loc] : fn.params) {
     if (fctx.scope.symbols.contains(name)) {
-      report_error(loc, "duplicate parameter: '{}'", name);
+      diag_error({.loc=loc, .len=name.size()}, "duplicate parameter: '{}'", name);
+      diag_note(fctx.scope.symbols[name].loc, "previous parameter here");
       continue;
     }
-    fctx.scope.symbols[name] = ir::sym::Param{.loc=loc, .slot=fctx.nslots++};
+    auto &s = fctx.scope.symbols[name];
+    s = ir::sym::Param{.slot=fctx.nslots++};
+    s.loc = loc;
   }
   fctx.nparams = fn.params.size();
 
@@ -42,7 +54,7 @@ void IR::define_function(const ast::FunDef &fn)
   // validate gotos
   for (auto &[name, info] : fctx.labels) {
     if (info.used && !info.defined) {
-      report_error(info.loc, "undefined label: '{}'", name);
+      diag_error({.loc=info.loc, .len=name.size()}, "undefined label: '{}'", name);
     }
   }
 
@@ -67,8 +79,9 @@ void IR::generate_stmt(ir::Function &fn, const ast::Node *stmt)
     [&](const ast::Block &b){ for (const ast::Node *n : b.stmts) generate_stmt(fn, n); },
     [&](const ast::ExtrnDecl &ed){ fn.scope.add_extrn(ed); },
     [&](const ast::AutoDecl &ad){
-      fn.scope.add_auto(ad, fn.nslots, [this](Location loc, std::string_view name){
-        report_error(loc, "redefition of automatic variable '{}'", name);
+      fn.scope.add_auto(ad, fn.nslots, [&](Location loc, std::string_view name) {
+        diag_error({.loc=stmt->loc, .len=name.size()}, "redefition of automatic variable '{}'", name);
+        diag_note({.loc=loc, .len=name.size()}, "previous definition here");
       });
     },
     [&](const ast::ReturnStmt &s) { generate_return(fn, s); },
@@ -89,7 +102,8 @@ void IR::generate_label(ir::Function &fn, const ast::Label &l, Location loc)
 {
   ir::Label &info = fn.label_info(l.name);
   if (info.defined) {
-    report_error(loc, "redefinition of label: '{}'", l.name);
+    diag_error({.loc=loc, .len=l.name.size()}, "redefinition of label: '{}'", l.name);
+    diag_note(info.loc, "previous definition here");
     return;
   }
   info.defined = true;
@@ -102,8 +116,8 @@ void IR::generate_label(ir::Function &fn, const ast::Label &l, Location loc)
 
 void IR::generate_goto(ir::Function &fn, const ast::GotoStmt &s, Location loc)
 {
-  if (!std::holds_alternative<ast::Name>(*s.label)) {
-    report_error(loc, "computed goto not supported");
+  if (!holds<ast::Name>(*s.label)) {
+    diag_error(loc, "computed goto not supported");
     return;
   }
   auto name = std::get<ast::Name>(*s.label).name;
@@ -121,7 +135,7 @@ void IR::generate_goto(ir::Function &fn, const ast::GotoStmt &s, Location loc)
 void IR::generate_caselabel(ir::Function &fn, const ast::CaseLabel &s, Location loc)
 {
   if (fn.switches.empty()) {
-    report_error(loc, "case outside switch");
+    diag_error(loc, "case outside switch");
     return;
   }
   auto &sc = fn.switches.back();
@@ -134,20 +148,21 @@ void IR::generate_caselabel(ir::Function &fn, const ast::CaseLabel &s, Location 
   if (!fuck_cpp) return;
   auto v = std::get_if<ir::operand::Imm>(&*fuck_cpp); // std::get, std::holds_alternative accepts reference btw.
   if (!v) {
-    report_error(loc, "case only accepts constants (number or char literal)");
+    diag_error(loc, "case only accepts constants (number or char literal)");
     return;
   }
   auto imm = v->imm;
 
   if (sc.cases.contains(imm)) {
-    report_error(loc, "duplicate case");
+    diag_error(s.value->loc, "duplicate case");
+    diag_note(sc.cases[imm].loc, "previous case here");
     return;
   }
 
   auto b = fn.new_block("case");
   emit_jmp_if_open(fn, b);
   fn.set_block(b);
-  sc.cases[imm] = b;
+  sc.cases[imm] = {.idx=b, .loc=s.value->loc};
   generate_stmt(fn, s.body);
 }
 
@@ -161,7 +176,7 @@ void IR::generate_switchstmt(ir::Function &fn, const ast::SwitchStmt &s)
   auto end_b      = fn.new_block("switch.end");
 
   emit_jmp(fn, dispatch_b);
-  fn.switches.push_back({.end_b=end_b});
+  fn.switches.push_back({.end_b={end_b}});
   fn.set_block(body_b);
   generate_stmt(fn, s.body);
   emit_jmp_if_open(fn, end_b);
@@ -169,10 +184,10 @@ void IR::generate_switchstmt(ir::Function &fn, const ast::SwitchStmt &s)
   fn.switches.pop_back();
 
   fn.set_block(dispatch_b);
-  for (auto &[val, bidx] : ctx.cases) {
+  for (auto &[val, casee] : ctx.cases) {
     auto next = fn.new_block("switch.next");
     auto c = emit_binop(fn, ir::BinOp::Eq, *cond, make_imm(val));
-    emit_br(fn, c, bidx, next);
+    emit_br(fn, c, casee.idx, next);
     fn.set_block(next);
   }
 
@@ -226,14 +241,16 @@ void IR::generate_return(ir::Function &fn, const ast::ReturnStmt &retstmt)
   fn.set_block(fn.new_block("fn.unreachable"));
 }
 
-void IR::declare_global(const ast::VarDef &vd)
+void IR::define_global(const ast::VarDef &vd)
 {
   if (m_module.globals.contains(vd.name)) {
-    report_error(vd.loc, "redefinition of global variable '{}'", vd.name);
+    diag_error(vd.loc, "redefinition of global variable '{}'", vd.name);
+    diag_note(m_module.globals[vd.name].loc, "previous definition here");
     return;
   }
 
   ir::GlobalData data;
+  data.loc = vd.loc;
   data.is_vector = vd.is_vector;
 
   for (ast::Node *n : vd.values) {
@@ -246,14 +263,13 @@ void IR::declare_global(const ast::VarDef &vd)
   } else if (vd.size) { // x[NUMBER]
     data.words = *vd.size;
     if (vd.values.size() > data.words) {
-      report_error(vd.loc, "too many initializers ({}) for vector with explicit size: {}", vd.values.size(), data.words);
+      diag_error(vd.values[0]->loc, "too many initializers ({}) for vector with explicit size: {}", vd.values.size(), data.words);
       data.words = vd.values.size();
     }
   } else { // x[]
     data.words = vd.values.size();
   }
 
-  m_global.symbols[vd.name] = ir::sym::Global{.loc=vd.loc, .is_vector=data.is_vector, .size=data.words};
   m_module.globals[vd.name] = std::move(data);
 }
 
@@ -265,7 +281,7 @@ ir::PlaceOpt IR::lvalue_operand(ir::Function &fn, const ast::Node *n)
     [&](ast::Name id) -> ir::PlaceOpt {
       auto s = fn.scope.lookup(id.name);
       if (!s) {
-        report_error(n->loc, "undeclared identifier: '{}'", id.name);
+        diag_error({.loc=n->loc, .len=id.name.size()}, "undeclared identifier: '{}'", id.name);
         return std::nullopt;
       }
 
@@ -283,7 +299,7 @@ ir::PlaceOpt IR::lvalue_operand(ir::Function &fn, const ast::Node *n)
            return ir::operand::Lbl{id.name};
          },
          [&](const ir::sym::Function &){
-           report_error(n->loc, "cannot take lvalue of function: '{}'", id.name);
+           diag_error({.loc=n->loc, .len=id.name.size()}, "cannot take lvalue of function: '{}'", id.name);
            return std::nullopt;
          }
        );
@@ -291,18 +307,17 @@ ir::PlaceOpt IR::lvalue_operand(ir::Function &fn, const ast::Node *n)
      [&](ast::Deref d) -> ir::PlaceOpt {
        auto res = expr_operand(fn, d.operand);
        if (!res) return std::nullopt;
-       bool is_imm = holds<ir::operand::Imm>(*res);
-       if (!is_imm && !holds<ir::operand::Reg>(*res)) {
-         report_error(n->loc, "only dereference constants, variables (auto/global) or vectors");
+       auto *imm = std::get_if<ir::operand::Imm>(&*res);
+       auto *reg = std::get_if<ir::operand::Reg>(&*res);
+
+       if (!imm && !reg) {
+         diag_error(n->loc, "only dereference constants, variables (auto/global) or vectors");
          return std::nullopt;
        }
-       ir::Operand reg;
-       if (is_imm) reg = emit_load(fn, std::get<ir::operand::Imm>(*res));
-       else reg = std::move(*res);
-       return ir::operand::Ptr{std::get<ir::operand::Reg>(reg)};
+       return ir::operand::Ptr{imm ? std::get<ir::operand::Reg>(emit_load(fn, *imm)) : *reg};
      },
      [&](auto) -> ir::PlaceOpt {
-       report_error(n->loc, "lvalue required");
+       diag_error(n->loc, "lvalue required");
        return std::nullopt;
      }
     );
@@ -317,13 +332,28 @@ ir::OperandOpt IR::expr_operand(ir::Function &fn, const ast::Node *n)
         auto operand = expr_operand(fn, n);
         if (operand) args.push_back(*operand);
       }
-      if (!std::holds_alternative<ast::Name>(*fc.callee)) {
-        report_error(fc.callee->loc, "only functions can be called");
+
+      auto *callee = std::get_if<ast::Name>(fc.callee);
+
+      if (!callee) {
+        diag_error(fc.callee->loc, "only functions can be called");
         return std::nullopt;
       }
-      ir::operand::Nam callee = {std::get<ast::Name>(*fc.callee).name};
 
-      return emit_func(fn, callee, std::move(args));
+      auto symbol = fn.scope.lookup(callee->name);
+
+      if (!symbol) {
+        diag_error({.loc=fc.callee->loc, .len=callee->name.size()}, "undefined function: '{}'", callee->name);
+        return std::nullopt;
+      }
+
+      if (!holds_one_of<ir::sym::Function, ir::sym::Extrn>(*symbol)) {
+        diag_error({.loc=fc.callee->loc, .len=callee->name.size()}, "'{}' is not a function", callee->name);
+        diag_note(symbol->loc, "previous definition here");
+        return std::nullopt;
+      }
+
+      return emit_func(fn, {callee->name}, std::move(args));
     },
     [&](const ast::Ternary &t)  -> ir::OperandOpt {
       ir::operand::Slt slot = {fn.nslots++};
@@ -385,7 +415,7 @@ ir::OperandOpt IR::expr_operand(ir::Function &fn, const ast::Node *n)
 
       auto s = fn.scope.lookup(name);
       if (!s) {
-        report_error(n->loc, "undeclared identifier: '{}'", name);
+        diag_error({.loc=n->loc, .len=name.size()}, "undeclared identifier: '{}'", name);
         return std::nullopt;
       }
 
@@ -427,17 +457,17 @@ ir::OperandOpt IR::const_operand(const ir::Scope &scope, const ast::Node *n)
       if (s) {
         auto it = std::get_if<ir::sym::Global>(&*s);
         if (!it) {
-          report_error(n->loc, "expression is not constant");
+          diag_error(n->loc, "expression is not constant");
           return std::nullopt;
         }
         return ir::operand::Glb{it->is_vector, name};
       } else {
-        report_error(n->loc, "undeclared identifier: '{}'", name);
+        diag_error({.loc=n->loc, .len=name.size()}, "undeclared identifier: '{}'", name);
         return std::nullopt;
       }
     },
     [&](const auto &) -> ir::OperandOpt {
-      report_error(n->loc, "must be constant");
+      diag_error(n->loc, "must be constant");
       return std::nullopt;
     }
   );

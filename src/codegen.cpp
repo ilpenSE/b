@@ -1,5 +1,6 @@
 #include "codegen.hpp"
 #include "types.hpp"
+#include <set>
 
 std::string Codegen::generate()
 {
@@ -7,14 +8,17 @@ std::string Codegen::generate()
   nline();
 
   // External symbols
+  std::set<std::string_view> externs;
   for (const auto &[_, fn] : m_ir.functions) {
     for (const auto &[name, sym] : fn.scope.symbols) {
       match(sym,
-        [&](ir::sym::Extrn){ m_dialect->extrn(name); },
+        [&](ir::sym::Extrn){ externs.insert(name); },
         [&](const auto &){}
       );
     }
   }
+
+  for (auto e : externs) m_dialect->extrn(e);
 
   m_dialect->section(as::Section::Code);
   for (const auto &[name, fn] : m_ir.functions) {

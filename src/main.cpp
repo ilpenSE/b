@@ -204,17 +204,15 @@ int main(int argc, char **argv)
   bool link = true;
   std::vector<std::string> link_cmd{};
   for (File &f : input_files) {
-    size_t errcnt = 0;
     defer {
-      if (errcnt != 0) eprintln("total errors: {}", errcnt);
+      if (f.nerr != 0) eprintln("total errors: {}", f.nerr);
     };
 
     Lexer lexer(f);
     Parser parser(lexer, f);
 
     ast::Program program = parser.parse_program();
-    errcnt += parser.error_count();
-    if (errcnt != 0) { ret = 1; continue; }
+    if (f.nerr != 0) { ret = 1; continue; }
 
     if (p.has("--dump-ast")) {
       replace_extension(f.name, "ast");
@@ -231,8 +229,7 @@ int main(int argc, char **argv)
 
     IR irg(f);
     const auto &[module, gscope] = irg.generate(program);
-    errcnt += irg.error_count();
-    if (errcnt != 0) { ret = 1; continue; }
+    if (f.nerr != 0) { ret = 1; continue; }
 
     if (p.has("--emit-ir")) {
       replace_extension(f.name, "ir");
@@ -267,6 +264,8 @@ int main(int argc, char **argv)
     link_cmd.push_back(std::move(f.name));
   }
 
+  if (ret != 0) return ret;
+
   // Linking
   if (link) {
     auto output_file = p.get("--output", "a.out");
@@ -295,18 +294,18 @@ void dump_ast(const ast::Program &program, std::string &out, int depth)
   indent(out, depth);
 
   out += "Program\n";
-  for (const ast::VarDef &var : program.globals) {
+  for (const auto &[name, var] : program.globals) {
     out += "Global ";
     if (var.is_vector) {
-      if (var.size) format_append(out, "{}[{}]", var.name, *var.size);
-      else format_append(out, "{}[]", var.name);
-    } else format_append(out, "{}", var.name);
+      if (var.size) format_append(out, "{}[{}]", name, *var.size);
+      else format_append(out, "{}[]", name);
+    } else format_append(out, "{}", name);
     out += '\n';
     for (ast::Node *v : var.values) dumper(v, out, depth + 1);
   }
 
-  for (const ast::FunDef &f : program.functions) {
-    format_append(out, "FunDef {}({})\n", f.name, join_params(f.params));
+  for (const auto &[name, f] : program.functions) {
+    format_append(out, "FunDef {}({})\n", name, join_params(f.params));
     dumper(f.body, out, depth + 1);
   }
 }

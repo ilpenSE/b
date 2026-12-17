@@ -88,6 +88,8 @@ void Fasm::instr(x86_64::Instr instr, const x86_64::Operand &dst, const x86_64::
   indent();
   emit("{} ", instr);
 
+  bool dst_brackets = false;
+
   // mov <size_prefix> <dst> <src> specification
   if (instr == x86_64::Instr::mov) {
     auto prefix_size = match<Width>(dst,
@@ -97,7 +99,10 @@ void Fasm::instr(x86_64::Instr instr, const x86_64::Operand &dst, const x86_64::
     if (prefix_size != Width::Count) emit("{} ", size_prefix(prefix_size));
   }
 
-  emitln("{}, {}", dst, src);
+  if (dst_brackets) emit("[{}]", dst);
+  else emit("{}", dst);
+
+  emitln(", {}", src);
 }
 
 void Fasm::data_words(std::span<const ir::Operand> words, size_t total)

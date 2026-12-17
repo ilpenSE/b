@@ -7,6 +7,8 @@
 #include <source_location>
 #include <concepts>
 
+constexpr bool fits_i32(int64_t v) { return v >= INT32_MIN && v <= INT32_MAX; }
+
 // simple wrapper for std::visit because STL doesnt provide useful shit
 template<class... Ts> struct overloaded : Ts... {
   using Ts::operator()...;
@@ -92,27 +94,7 @@ extern bool call_cmd(const char *program, const std::vector<std::string> &args, 
   Type(Type &&) noexcept = default; \
   Type &operator=(Type &&) noexcept = default;
 
-
-struct File {
-  std::string name;
-  std::string content;
-  std::vector<size_t> line_starts;
-
-  void index_lines() {
-    line_starts.push_back(0);
-    for (size_t i = 0; i < content.size(); i++)
-      if (content[i] == '\n') line_starts.push_back(i + 1);
-  }
-
-  std::string_view line(size_t row) const {
-    if (row >= line_starts.size()) return {};
-    std::string_view c = content;
-    size_t b = line_starts[row];
-    size_t e = (row + 1 < line_starts.size()) ? line_starts[row + 1] : c.size();
-    while (e > b && (c[e - 1] == '\n' || c[e - 1] == '\r')) e--;
-    return c.substr(b, e - b);
-  }
-};
+struct File;
 
 extern std::optional<File> read_entire_file(const char *file_name);
 extern size_t write_entire_file(const std::string &name, const std::string &content);

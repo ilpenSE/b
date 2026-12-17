@@ -6,6 +6,7 @@ ast::Program Parser::parse_program()
   ast::Program prog{};
 
   while (!expect(TokenType::End)) {
+    size_t before = m_pos;
     if (m_tok.type == TokenType::Ident) {
       Location loc = m_tok.loc;
       std::string_view name = m_tok.lexeme;
@@ -13,15 +14,22 @@ ast::Program Parser::parse_program()
 
       // Function definition
       if (expect(TokenType::OParen)) {
-        prog.functions.push_back(parse_func(name, loc));
+        if (prog.functions.contains(name)) {
+          diag_error({.loc=loc, .len=name.size()}, "redefinition of function: '{}'", name);
+          diag_note({.loc=prog.functions[name].loc, .len=name.size()}, "previous definition here");
+        } else prog.functions[name] = parse_func(name, loc);
       } else {
         // Global constant definition
-        prog.globals.push_back(parse_global(name, loc));
+        if (prog.globals.contains(name)) {
+          diag_error({.loc=loc, .len=name.size()}, "redefinition of global variable: '{}'", name);
+          diag_note({.loc=prog.globals[name].loc, .len=name.size()}, "previous definition here");
+        } else prog.globals[name] = parse_global(name, loc);
       }
     } else {
-      report_error("expected an identifier");
       synchronize(TokenType::Ident);
+      if (!expect(TokenType::Ident)) diag_error("expected an identifier");
     }
+    if (m_pos == before) consume();
   }
 
   return prog;
@@ -38,7 +46,7 @@ ast::VarDef Parser::parse_global(std::string_view name, Location loc)
       delete n;
     }
     if (!expect(TokenType::CBracket)) {
-      report_error("expected numerical constant or ']'");
+      diag_error("expected numerical constant or ']'");
       return def;
     }
   }
@@ -52,7 +60,7 @@ ast::VarDef Parser::parse_global(std::string_view name, Location loc)
     }
   }
 
-  if (!expect(TokenType::Semicolon)) report_error("expected ';'");
+  if (!expect(TokenType::Semicolon)) diag_error("expected ';'");
   return def;
 }
 
@@ -67,9 +75,11 @@ ast::Node *Parser::parse_stmt()
   if (expect(TokenType::OCurly)) {
     std::vector<ast::Node *> stmts;
     while (m_tok.type != TokenType::CCurly && m_tok.type != TokenType::End) {
+      size_t before = m_pos;
       stmts.push_back(parse_stmt());
+      if (m_pos == before) consume();
     }
-    if (!expect(TokenType::CCurly)) report_error("expected '}}'");
+    if (!expect(TokenType::CCurly)) diag_error("expected '}}'");
     return node(ast::Block{.stmts=std::move(stmts)}, saved_loc);
   }
 
@@ -79,7 +89,7 @@ ast::Node *Parser::parse_stmt()
       switch (keyword) {
       case Keyword::If: return parse_ifstmt();
       case Keyword::Else: {
-        report_error("else without if");
+        diag_error("else without if");
         consume();
         // Simulate if that else has if and parse statement
         return parse_stmt();
@@ -101,9 +111,8 @@ ast::Node *Parser::parse_stmt()
 
   ast::Node *e = parse_rvalue();
   if (!expect(TokenType::Semicolon)) {
-    report_error("expected ';'");
     synchronize(TokenType::Semicolon, TokenType::CCurly);
-    expect(TokenType::Semicolon);
+    if (!expect(TokenType::Semicolon)) diag_error("expected ';'");
   }
   return e;
 }
@@ -138,7 +147,7 @@ ast::Node *Parser::parse_autodecl()
     } else if (m_tok.type != TokenType::Semicolon && m_tok.type != TokenType::Comma) {
       // something like auto a "hello"; legal according to BNF
       // but it's meaningless in context of B
-      report_error("array size must be number");
+      diag_error("array size must be number");
       consume();
     }
 
@@ -148,7 +157,7 @@ ast::Node *Parser::parse_autodecl()
     break;
   }
 
-  if (!expect(TokenType::Semicolon)) report_error("expected ';'");
+  if (!expect(TokenType::Semicolon)) diag_error("expected ';'");
   return node(ast::AutoDecl{std::move(vars)}, saved_loc);
 }
 
@@ -168,7 +177,7 @@ ast::Node *Parser::parse_case()
   Location saved_loc = m_tok.loc;
   consume(); // case
   ast::Node *value = parse_const();
-  if (!expect(TokenType::Colon)) report_error("expected ':' in case statement");
+  if (!expect(TokenType::Colon)) diag_error("expected ':' in case statement");
   ast::Node *body = parse_stmt();
   return node(ast::CaseLabel{value, body}, saved_loc);
 }
@@ -178,9 +187,9 @@ ast::Node *Parser::parse_ifstmt()
 {
   Location saved_loc = m_tok.loc;
   consume(); // if
-  if (!expect(TokenType::OParen)) report_error("expected '('");
+  if (!expect(TokenType::OParen)) diag_error("expected '('");
   ast::Node *cond = parse_rvalue();
-  if (!expect(TokenType::CParen)) report_error("expected ')'");
+  if (!expect(TokenType::CParen)) diag_error("expected ')'");
   ast::Node *then_body = parse_stmt();
   ast::Node *else_body = nullptr;
   if (iskey(Keyword::Else)) {
@@ -200,7 +209,7 @@ ast::Node *Parser::parse_extrn()
     names.push_back({m_tok.lexeme, m_tok.loc});
     consume();
     if (expect(TokenType::Comma)) continue;
-    if (!expect(TokenType::Semicolon)) report_error("expected ',' or';'");
+    if (!expect(TokenType::Semicolon)) diag_error("expected ',' or';'");
     break;
   }
   return node(ast::ExtrnDecl{.names=std::move(names)}, saved_loc);
@@ -211,9 +220,9 @@ ast::Node *Parser::parse_while()
 {
   Location saved_loc = m_tok.loc;
   consume(); // while
-  if (!expect(TokenType::OParen)) report_error("expected '(' in while condition");
+  if (!expect(TokenType::OParen)) diag_error("expected '(' in while condition");
   ast::Node *cond = parse_rvalue();
-  if (!expect(TokenType::CParen)) report_error("expected ')' in while condition");
+  if (!expect(TokenType::CParen)) diag_error("expected ')' in while condition");
   if (!cond) return nullptr;
 
   ast::Node *body = parse_stmt();
@@ -227,7 +236,7 @@ ast::Node *Parser::parse_goto()
   consume(); // goto
   ast::Node *label = parse_rvalue();
   if (!label) return nullptr;
-  if (!expect(TokenType::Semicolon)) report_error("expected ';' in goto statement");
+  if (!expect(TokenType::Semicolon)) diag_error("expected ';' in goto statement");
   return node(ast::GotoStmt{label}, saved_loc);
 }
 
@@ -239,7 +248,7 @@ ast::Node *Parser::parse_return()
   ast::Node *ret_val = nullptr;
   if (!expect(TokenType::Semicolon)) {
     ret_val = parse_rvalue();
-    if (!expect(TokenType::Semicolon)) report_error("expected ';' in return statement");
+    if (!expect(TokenType::Semicolon)) diag_error("expected ';' in return statement");
   }
   return node(ast::ReturnStmt{ret_val}, saved_loc);
 }
@@ -249,7 +258,7 @@ ast::Node *Parser::parse_primary()
   // sub-expression case: (node)
   if (expect(TokenType::OParen)) {
     ast::Node *e = parse_rvalue();
-    if (!expect(TokenType::CParen)) report_error("expected ')'");
+    if (!expect(TokenType::CParen)) diag_error("expected ')'");
     return e;
   }
 
@@ -259,7 +268,7 @@ ast::Node *Parser::parse_primary()
 ast::Node *Parser::parse_const()
 {
   if (!is_constant(m_tok.type)) {
-    report_error("expected a constant");
+    diag_error("expected a constant");
     return nullptr;
   }
   return parse_atom();
@@ -284,8 +293,8 @@ ast::Node *Parser::parse_atom()
     std::string escaped = escape_chars(m_tok);
     uint64_t value = 0;
     size_t n = escaped.size();
-    if (n > 8) report_error({.len=n}, "too many characters ({}) in a literal maximum can be 8", n);
-    else if (n == 0) report_error("empty character literals are not allowed");
+    if (n > 8) diag_error({.len=n}, "too many characters ({}) in a literal maximum can be 8", n);
+    else if (n == 0) diag_error("empty character literals are not allowed");
     else value = pack_chars(escaped);
     return node(ast::Char{value}, saved_loc);
   }
@@ -295,7 +304,7 @@ ast::Node *Parser::parse_atom()
     int64_t value = 0;
     auto [ptr, ec] = std::from_chars(sv.data(), sv.data() + sv.size(), value, is_octal ? 8 : 10);
     if (ec != std::errc{} || ptr != sv.data() + sv.size()) {
-      report_error("invalid number");
+      diag_error("invalid number");
     }
     return node(ast::Number{value}, saved_loc);
   }
@@ -303,7 +312,7 @@ ast::Node *Parser::parse_atom()
     return node(ast::String{escape_chars(m_tok)}, saved_loc);
   }
   default: {
-    report_error("expected an expression");
+    diag_error("expected an expression");
     return nullptr;
   }
   }
@@ -344,7 +353,7 @@ ast::Node *Parser::parse_unary()
 
     if (op == TokenType::Inc || op == TokenType::Dec) {
       if (!is_lvalue(operand)) {
-        report_error({.loc=op_loc, .len=2}, "lvalue required in pre-{} operator",
+        diag_error({.loc=op_loc, .len=2}, "lvalue required in pre-{} operator",
                      (op == TokenType::Inc ? "increment" : "decrement"));
       }
       return node(ast::IncDec{.prefix=true, .op=op, .value=operand}, op_loc);
@@ -364,7 +373,7 @@ ast::Node *Parser::parse_unary()
     consume();
     ast::Node *operand = parse_unary();
     if (!operand) return nullptr;
-    if (!is_lvalue(operand)) report_error({.loc=op_loc}, "can only take address of an lvalue");
+    if (!is_lvalue(operand)) diag_error({.loc=op_loc}, "can only take address of an lvalue");
     return node(ast::AddrOf{operand}, op_loc);
   }
   default: break;
@@ -379,7 +388,7 @@ ast::Node *Parser::parse_ternary()
   Location saved_loc = cond->loc;
   if (!cond || !expect(TokenType::Question)) return cond;
   ast::Node *then_expr = parse_binary(0);
-  if (!expect(TokenType::Colon)) report_error("expected ':' after ternary expression");
+  if (!expect(TokenType::Colon)) diag_error("expected ':' after ternary expression");
   ast::Node *else_expr = parse_ternary();
   return node(ast::Ternary{cond, then_expr, else_expr}, saved_loc);
 }
@@ -394,7 +403,7 @@ ast::Node *Parser::parse_assignment()
   consume();
   ast::Node *value = parse_assignment(); // Assignments bind right to left
   if (!is_lvalue(target)) {
-    report_error({.loc=op_loc, .len=op_text(op).size()}, "lvalue required as left operand of assignment");
+    diag_error({.loc=op_loc, .len=op_text(op).size()}, "lvalue required as left operand of assignment");
   }
   if (!value) return target;
   return node(ast::Assign{op, target, value}, op_loc);
@@ -412,7 +421,7 @@ ast::Node *Parser::parse_postfix()
         while (true) {
           args.push_back(parse_rvalue());
           if (expect(TokenType::Comma)) continue;
-          if (!expect(TokenType::CParen)) report_error("expected ',' or ')'");
+          if (!expect(TokenType::CParen)) diag_error("expected ',' or ')'");
           break;
         }
       }
@@ -420,13 +429,13 @@ ast::Node *Parser::parse_postfix()
     } else if (m_tok.type == TokenType::Inc || m_tok.type == TokenType::Dec) {
       TokenType op = m_tok.type;
       if (!is_lvalue(e)) {
-        report_error({.len=2}, "lvalue required in post-{} operator", (op == TokenType::Inc ? "increment" : "decrement"));
+        diag_error({.len=2}, "lvalue required in post-{} operator", (op == TokenType::Inc ? "increment" : "decrement"));
       }
       consume();
       e = node(ast::IncDec{.prefix=false, .op=op, .value=e}, e->loc);
     } else if (expect(TokenType::OBracket)) {
       ast::Node *idx = parse_rvalue();
-      if (!expect(TokenType::CBracket)) report_error("expected ']' after expression");
+      if (!expect(TokenType::CBracket)) diag_error("expected ']' after expression");
       if (!idx) return e;
       return node(ast::Deref{.operand=node(ast::BinOp{.op=TokenType::Plus, .lhs=e, .rhs=idx}, e->loc)}, e->loc);
     } else break;
@@ -439,21 +448,21 @@ ast::FunDef Parser::parse_func(std::string_view name, Location loc)
   std::vector<ast::Name> params{};
   while (!expect(TokenType::CParen)) {
     if (m_tok.type != TokenType::Ident) {
-      report_error("expected an identifier in function parameters");
+      diag_error("expected an identifier in function parameters");
       break;
     }
     params.push_back(ast::Name{m_tok.lexeme, m_tok.loc});
     consume();
 
     if (expect(TokenType::Comma)) continue;
-    if (!expect(TokenType::CParen)) report_error("expected ',' or ')'");
+    if (!expect(TokenType::CParen)) diag_error("expected ',' or ')'");
     break;
   }
 
   ast::Node *body = nullptr;
   if (m_tok.type != TokenType::Semicolon && m_tok.type == TokenType::OCurly) {
     body = parse_stmt();
-  } else report_error("expected '{{'");
+  } else diag_error("expected '{{'");
   return {name, std::move(params), body, loc};
 }
 
@@ -469,7 +478,7 @@ std::string Parser::escape_chars(Token lit)
     if (*it == '*') {
       ++it;
       if (it == sv.cend()) {
-        report_error("stray escape character");
+        diag_error("stray escape character");
         return v;
       }
 
@@ -484,7 +493,7 @@ std::string Parser::escape_chars(Token lit)
       case '\'': v.push_back('\''); break;
       case 'n': v.push_back('\n'); break;
       default: {
-        report_error({.off=size_t(it - sv.cbegin() - 1), .len=2}, "invalid escape character: '*{}'", *it);
+        diag_error({.off=size_t(it - sv.cbegin() - 1), .len=2}, "invalid escape character: '*{}'", *it);
         return v;
       }
       }
@@ -517,9 +526,9 @@ KEYWORDS
 namespace ast {
 Program::~Program()
 {
-  for (const auto &fn : functions) delete fn.body;
+  for (const auto &[_, fn] : functions) delete fn.body;
 
-  for (VarDef &v : globals) for (Node *n : v.values) delete n;
+  for (const auto &[_, v] : globals) for (Node *n : v.values) delete n;
 }
 
 Node::~Node()

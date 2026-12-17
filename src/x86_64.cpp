@@ -43,7 +43,6 @@ void Codegen::load(const Operand &dst, const Operand &src)
        [&](Reg r)        { load_to_reg(r, src); },
        [&](Mem m)        { load_to_mem(m, src); },
        [&](as::External) { mov(dst, src); },
-       [&](as::Imm)      { todo("load to imm"); },
        [&](as::GlbSym)   { lea(dst, src); },
        [&](one_of<as::GlbAddr, as::StrAddr>auto const& a) { mov(a, src); },
        // you still have to write this even though you cover all of the cases because this is C++ and error messages doesn't help you as usual
@@ -53,7 +52,12 @@ void Codegen::load(const Operand &dst, const Operand &src)
 
 void Codegen::mov(const Operand &dst, const Operand &src)
 {
-  if (dst.is_mem() && src.is_mem()) {
+  int64_t imm = 0;
+  if (auto it = std::get_if<as::Imm>(&src); it) {
+    imm = it->value;
+  }
+
+  if (dst.is_mem() && (src.is_mem() || !fits_i32(imm))) {
     m_dialect->instr(Instr::mov, m_abi->scratch, src);
     m_dialect->instr(Instr::mov, dst, m_abi->scratch);
   } else m_dialect->instr(Instr::mov, dst, src);
