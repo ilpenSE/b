@@ -16,7 +16,31 @@ private:
   void mov(const Operand &dst, const Operand &src);
   void lea(const Operand &dst, const Operand &src);
 
-  Operand operand_ir2asm(const ir::Operand &o);
+  Operand make_operand(const ir::Place &p)
+  {
+    if (auto it = std::get_if<ir::operand::Ptr>(&p); it) {
+      RegOrMem loc = map_reg(it->reg);
+      if (auto r = std::get_if<Reg>(&loc)) return Mem{.base=*r};
+      return Mem{.base=m_abi->scratch2};
+    }
+    return make_operand(p.to_operand());
+  }
+
+  Operand make_operand(const ir::Operand &o)
+  {
+    return match<Operand>
+      (o,
+       [&](ir::operand::Imm v) -> Operand { return as::Imm{v.imm}; },
+       [&](ir::operand::Str v) -> Operand { return as::StrAddr{v.idx}; },
+       [&](ir::operand::Glb v) -> Operand { if (v.is_vector) return as::GlbAddr{v.name}; else return as::GlbSym{v.name}; },
+       [&](ir::operand::Slt v) -> Operand { return Mem{.base=rbp, .disp=sf.slot_offset(v.idx)}; },
+       [&](ir::operand::Lbl v) -> Operand { return as::External{v.name}; },
+       [&](ir::operand::Reg v) -> Operand { return map_reg(v); },
+       [&](ir::operand::Blk v) -> Operand { return todo("convert Blk to asm operand"); }, // .Lname_idx
+       [&](auto &)             -> Operand { return {}; }
+      );
+  }
+
   void load(const Operand &dst, const Operand &src);
   void load_to_reg(const Reg &reg, const Operand &value);
   void load_to_mem(const Mem &mem, const Operand &value);

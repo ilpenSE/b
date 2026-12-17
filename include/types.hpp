@@ -116,11 +116,23 @@ namespace codegen {
     std::span<const RegT> int_args;
     std::span<const RegT> callee_saved;
     std::span<const RegT> caller_saved;
-    std::span<const RegT> allocatable_caller;
     RegT ret; // Return value
-    RegT scratch; // Should NOT be in the pool of IR -> Reg/Mem mapper function
+
+    RegT scratch;  // Used to get around mov [], [] situations
+    RegT scratch2; // Used in pointers if register that holds it is mapped to a spill
     size_t shadow_space; // Some weird shit only makes sense for Windows
     size_t alignment; // Stack Alignment
+
+    std::vector<RegT> allocatable_caller() const
+    {
+      std::vector<RegT> out;
+      for (const RegT &r : callee_saved) {
+        if (r == ret || r == scratch || r == scratch2) continue;
+        if (std::ranges::find(int_args, r) != int_args.end()) continue;
+        out.push_back(r);
+      }
+      return out;
+    }
 
     bool is_callee_saved(RegT r) const
     {
@@ -345,15 +357,14 @@ using ABI = codegen::ABI<Reg>;
 constexpr Reg sysv_int_args[] = {"rdi", "rsi", "rdx", "rcx", "r8", "r9"};
 constexpr Reg sysv_callee_saved[] = {"rbx", "r12", "r13", "r14", "r15"};
 constexpr Reg sysv_caller_saved[] = {"rax", "rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10"};
-constexpr Reg sysv_allocatable_caller[] = {"r10"};
 
 constexpr ABI systemv_abi = {
   .int_args = sysv_int_args,
   .callee_saved = sysv_callee_saved,
   .caller_saved = sysv_caller_saved,
-  .allocatable_caller = sysv_allocatable_caller,
   .ret = "rax",
   .scratch = "r11",
+  .scratch2 = "r10",
   .shadow_space = 0,
   .alignment = 16,
 };
@@ -362,15 +373,14 @@ constexpr ABI systemv_abi = {
 constexpr Reg win64_int_args[] = { "rcx", "rdx", "r8", "r9"};
 constexpr Reg win64_callee_saved[] = {"rbx", "rdi", "rsi", "r12", "r13", "r14", "r15"};
 constexpr Reg win64_caller_saved[] = {"rax", "rcx", "rdx", "r8", "r9", "r10"};
-constexpr Reg win64_allocatable_caller[] = {"r10"};
 
 constexpr ABI win64_abi = {
   .int_args = win64_int_args,
   .callee_saved = win64_callee_saved,
   .caller_saved = win64_caller_saved,
-  .allocatable_caller = win64_allocatable_caller,
   .ret = "rax",
   .scratch = "r11",
+  .scratch2 = "r10",
   .shadow_space = 32,
   .alignment = 16,
 };

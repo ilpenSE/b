@@ -101,6 +101,7 @@ namespace operand {
   };
 OPERANDS
 #undef X
+  struct Ptr { operand::Reg reg{}; };
 }
 
 using OperandVariant = variant_tail<
@@ -124,6 +125,27 @@ struct Operand : OperandVariant {
     );
   }
 };
+
+using PlaceVariant = std::variant<operand::Slt, operand::Glb, operand::Lbl, operand::Ptr, operand::Imm>;
+struct Place : PlaceVariant {
+  using PlaceVariant::PlaceVariant;
+  using PlaceVariant::operator=;
+
+  Operand to_operand() const {
+    return match(*this,
+                 [&](const operand::Ptr &ptr){ return ir::Operand{ptr.reg}; },
+                 [&](const auto &v){ return ir::Operand{v}; });
+  }
+
+  std::string to_string() const {
+    if (auto it = std::get_if<operand::Ptr>(this); it) {
+      return std::format("Ptr({})", it->reg.idx);
+    }
+    return to_operand().to_string();
+  }
+};
+
+using PlaceOpt = std::optional<Place>;
 
 struct GlobalData {
   bool is_vector;
@@ -188,11 +210,11 @@ BINOPS
 
 #define OPS \
   X(None,   ) \
-  X(Load,   ir::operand::Reg dst; Operand src; ) \
-  X(Store,  Operand dst, src; ) \
+  X(Load,   ir::operand::Reg dst; Place src; ) \
+  X(Store,  Place dst; Operand src; ) \
   X(Call,   ir::operand::Reg retval; ir::operand::Nam callee; std::vector<ir::Operand> args; ) \
   X(Ret,    Operand value; ) \
-  X(AddrOf, ir::operand::Reg dst; Operand value; ) \
+  X(AddrOf, ir::operand::Reg dst; Place value; ) \
   X(Binary, BinOp type;   ir::operand::Reg dst; Operand lhs, rhs; ) \
   X(Unary,  UnaryOp type; ir::operand::Reg dst; Operand value; ) \
   X(Jmp,    ir::operand::Blk block; ) \
@@ -383,7 +405,7 @@ class IR {
   void generate_switchstmt(ir::Function &fn, const ast::SwitchStmt &s);
   void generate_caselabel (ir::Function &fn, const ast::CaseLabel &s, Location loc);
   void generate_return    (ir::Function &fn, const ast::ReturnStmt &s);
-  void generate_ternary   (ir::Function &fn, const ast::Ternary &t, ir::Operand &out);
+  void generate_ternary   (ir::Function &fn, const ast::Ternary &t, ir::operand::Slt &out);
   void generate_goto      (ir::Function &fn, const ast::GotoStmt &s, Location loc);
   void generate_label     (ir::Function &fn, const ast::Label &l, Location loc);
 
@@ -424,7 +446,7 @@ class IR {
 
   ir::OperandOpt const_operand(const ir::Scope &scope, const ast::Node *n);
   ir::OperandOpt expr_operand(ir::Function &fn, const ast::Node *n);
-  ir::OperandOpt lvalue_operand(ir::Function &fn, ast::Node *n);
+  ir::PlaceOpt   lvalue_operand(ir::Function &fn, const ast::Node *n);
 
   ir::operand::Reg new_reg(ir::Function &fn)
   { return {fn.next_reg++}; }
@@ -443,14 +465,14 @@ class IR {
     return dst;
   }
 
-  ir::Operand emit_load(ir::Function &fn, const ir::Operand &s)
+  ir::Operand emit_load(ir::Function &fn, const ir::Place &p)
   {
     auto dst = new_reg(fn);
-    emit(fn, ir::Load{.dst=dst, .src=s});
+    emit(fn, ir::Load{.dst=dst, .src=p});
     return dst;
   }
 
-  ir::Operand emit_addrof(ir::Function &fn, const ir::Operand &s)
+  ir::Operand emit_addrof(ir::Function &fn, const ir::Place &s)
   {
     auto dst = new_reg(fn);
     emit(fn, ir::AddrOf{.dst=dst, .value=s});
@@ -467,7 +489,7 @@ class IR {
   void emit(ir::Function &fn, ir::Op &&op)
   { fn.cur().ops.push_back(std::move(op)); }
 
-  void emit_store(ir::Function &fn, const ir::Operand &dst, const ir::Operand &src)
+  void emit_store(ir::Function &fn, const ir::Place &dst, const ir::Operand &src)
   { emit(fn, ir::Store{.dst=dst, .src=src}); }
 
   // BlockIdx versions

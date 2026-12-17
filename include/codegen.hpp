@@ -37,7 +37,7 @@ protected:
     auto iv = compute_intervals(fn);
     std::vector<OperandT> loc(fn.next_reg);
 
-    std::vector<RegT> free_caller(abi->allocatable_caller.begin(), abi->allocatable_caller.end());
+    std::vector<RegT> free_caller = abi->allocatable_caller();
     std::vector<RegT> free_callee(abi->callee_saved.begin(), abi->callee_saved.end());
     std::vector<int> active;
     std::vector<int> spills;
@@ -87,14 +87,17 @@ protected:
   // Helpers for generating assembly lines
   void indent() { m_asm.append(4, ' '); }
 
+  void nline()
+  { m_asm += '\n'; }
+
   void line(std::string_view str)
-  { indent(); m_asm += str; m_asm += '\n'; }
+  { indent(); m_asm += str; nline(); }
 
   template <typename... Args>
   void line(std::format_string<Args...> fmt, Args &&...args)
   {
     indent();
     format_append(m_asm, fmt, std::forward<Args>(args)...);
-    m_asm += '\n';
+    nline();
   }
 };

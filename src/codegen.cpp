@@ -4,6 +4,7 @@
 std::string Codegen::generate()
 {
   m_dialect->header();
+  nline();
 
   // External symbols
   for (const auto &[_, fn] : m_ir.functions) {
@@ -17,18 +18,25 @@ std::string Codegen::generate()
 
   m_dialect->section(as::Section::Code);
   for (const auto &[name, fn] : m_ir.functions) {
+    nline();
     m_dialect->global(name);
     m_dialect->block(name);
 
+    m_dialect->comment("function prolog");
     gen_func_prolog(fn);
+    nline();
     for (size_t i = 0; const auto &b : fn.blocks) {
       // TODO: implement proper control flow analyzer
-      //if (b.label == "fn.unreachable") continue;
+      // and elide unreachable blocks in -O1
+      if (b.label == "fn.unreachable") continue;
 
       as::Label lbl = {b.label, i};
       if (i++ != 0) m_dialect->label(lbl); // No need to generate entry block
       for (const auto &op : b.ops) emit_op(fn, lbl, op);
     }
+
+    nline();
+    m_dialect->comment("function epilog");
     m_dialect->label(codegen::epilog_lbl);
     gen_func_epilog();
   }
@@ -43,18 +51,21 @@ std::string Codegen::generate()
     }
     m_dialect->block(std::format("{}{}", as::glob_prefix, name));
     m_dialect->data_words(gd.inits, gd.words);
+    nline();
   }
 
   m_dialect->section(as::Section::Bss);
   for (const auto &[name, gd] : zero_globals) {
     m_dialect->block(std::format("{}{}", as::glob_prefix, name));
     m_dialect->reserve(as::Width::B64, gd.words);
+    nline();
   }
 
   m_dialect->section(as::Section::Rodata);
   for (size_t i = 0; const auto &str : m_ir.strings) {
     m_dialect->block(std::format("{}{}", as::str_prefix,int(i)));
     m_dialect->data_bytes(reinterpret_cast<const uint8_t *>(str.c_str()), str.size() + 1);
+    nline();
     i++;
   }
 
@@ -75,6 +86,12 @@ std::vector<codegen::Interval> Codegen::compute_intervals(const ir::Function &fn
   };
   auto uses = [&](const auto &...os) { (use(os), ...); };
 
+  auto use_place = [&](const ir::Place &o){
+    if (auto it = std::get_if<ir::operand::Ptr>(&o); it) {
+      iv[it->reg.idx].last = pos;
+    }
+  };
+
   auto def = [&](const ir::Operand &o){
     if (auto it = std::get_if<ir::operand::Reg>(&o); it) {
       iv[it->idx].def = pos;
@@ -85,11 +102,11 @@ std::vector<codegen::Interval> Codegen::compute_intervals(const ir::Function &fn
   for (const auto &b : fn.blocks) {
     for (const auto &op : b.ops) {
       match(op,
-        [&](const ir::Load &o)   { uses(o.src); def(o.dst); },
-        [&](const ir::AddrOf &o) { uses(o.value); def(o.dst); },
+        [&](const ir::Load &o)   { use_place(o.src); def(o.dst); },
+        [&](const ir::Store &o)  { use_place(o.dst); use(o.src); },
+        [&](const ir::AddrOf &o) { use_place(o.value); def(o.dst); },
         [&](const ir::Binary &o) { uses(o.lhs, o.rhs); def(o.dst); },
         [&](const ir::Unary &o)  { uses(o.value); def(o.dst); },
-        [&](const ir::Store &o)  { uses(o.dst, o.src); },
         [&](const ir::Ret &o)    { uses(o.value); },
         [&](const ir::Br &o)     { uses(o.cond); },
         [&](const ir::Call &o)     {

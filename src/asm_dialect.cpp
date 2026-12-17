@@ -182,6 +182,9 @@ void Fasm::label(Label label)
 void Fasm::block(std::string_view block)
 { emitln("{}:", block); }
 
+void Fasm::comment(std::string_view comment)
+{ indent(); emitln("; {}", comment); }
+
 // FASM END
 
 } // namespace as

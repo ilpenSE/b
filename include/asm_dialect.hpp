@@ -27,6 +27,7 @@ struct Dialect {
   virtual void reserve(Width w, size_t n) = 0;
   virtual std::string_view size_prefix(Width w) const = 0;
   virtual void block(std::string_view block) = 0;
+  virtual void comment(std::string_view comment) = 0;
 
   // x86_64 specifics
   virtual void instr(x86_64::Instr instr, const x86_64::Operand &dst, const x86_64::Operand &src) = 0;
@@ -68,6 +69,7 @@ struct Fasm : Dialect {
   void reserve(Width w, size_t n) override;
   std::string_view size_prefix(Width w) const override;
   void block(std::string_view block) override;
+  void comment(std::string_view comment) override;
 
   // x86_64 specifics
   void instr(x86_64::Instr instr, const x86_64::Operand &dst, const x86_64::Operand &src) override;

@@ -208,7 +208,7 @@ void IR::generate_ifstmt(ir::Function &fn, const ast::IfStmt &s)
   generate_conditional(fn, s.cond, s.then_body, s.else_body, on, on);
 }
 
-void IR::generate_ternary(ir::Function &fn, const ast::Ternary &t, ir::Operand &out)
+void IR::generate_ternary(ir::Function &fn, const ast::Ternary &t, ir::operand::Slt &out)
 {
   auto on = [&](const ast::Node *n){
     auto res = expr_operand(fn, n);
@@ -257,23 +257,23 @@ void IR::declare_global(const ast::VarDef &vd)
   m_module.globals[vd.name] = std::move(data);
 }
 
-ir::OperandOpt IR::lvalue_operand(ir::Function &fn, ast::Node *n)
+ir::PlaceOpt IR::lvalue_operand(ir::Function &fn, const ast::Node *n)
 {
   // The designer behind this explicit return types and shit
   // should kill themselves because they're just a hindrance to humanity
-  return match<ir::OperandOpt>(n,
-    [&](ast::Name id) -> ir::OperandOpt {
+  return match<ir::PlaceOpt>(n,
+    [&](ast::Name id) -> ir::PlaceOpt {
       auto s = fn.scope.lookup(id.name);
       if (!s) {
         report_error(n->loc, "undeclared identifier: '{}'", id.name);
         return std::nullopt;
       }
 
-       return match<ir::OperandOpt>(*s, // son of a bitch compiler is addicted to ir::OperandOpt type so give it
+       return match<ir::PlaceOpt>(*s, // son of a bitch compiler is addicted to ir::OperandOpt type so give it
          [&](const ir::sym::Auto  &v)  { return ir::operand::Slt{v.slot}; },
          [&](const ir::sym::Param &v)  { return ir::operand::Slt{v.slot}; },
          [&](const ir::sym::Global &v) { return ir::operand::Glb{v.is_vector, id.name}; },
-         [&](const ir::sym::Extrn &v) -> ir::OperandOpt {
+         [&](const ir::sym::Extrn &v) -> ir::PlaceOpt {
            auto g = m_global.lookup(id.name);
            if (g) {
              if (auto it = std::get_if<ir::sym::Global>(&*g); it) {
@@ -288,10 +288,20 @@ ir::OperandOpt IR::lvalue_operand(ir::Function &fn, ast::Node *n)
          }
        );
      },
-     [&](ast::Deref d) -> ir::OperandOpt {
-       return expr_operand(fn, d.operand);
+     [&](ast::Deref d) -> ir::PlaceOpt {
+       auto res = expr_operand(fn, d.operand);
+       if (!res) return std::nullopt;
+       bool is_imm = holds<ir::operand::Imm>(*res);
+       if (!is_imm && !holds<ir::operand::Reg>(*res)) {
+         report_error(n->loc, "only dereference constants, variables (auto/global) or vectors");
+         return std::nullopt;
+       }
+       ir::Operand reg;
+       if (is_imm) reg = emit_load(fn, std::get<ir::operand::Imm>(*res));
+       else reg = std::move(*res);
+       return ir::operand::Ptr{std::get<ir::operand::Reg>(reg)};
      },
-     [&](auto) -> ir::OperandOpt {
+     [&](auto) -> ir::PlaceOpt {
        report_error(n->loc, "lvalue required");
        return std::nullopt;
      }
@@ -316,7 +326,7 @@ ir::OperandOpt IR::expr_operand(ir::Function &fn, const ast::Node *n)
       return emit_func(fn, callee, std::move(args));
     },
     [&](const ast::Ternary &t)  -> ir::OperandOpt {
-      ir::Operand slot = ir::operand::Slt{fn.nslots++};
+      ir::operand::Slt slot = {fn.nslots++};
       generate_ternary(fn, t, slot);
       return emit_load(fn, slot);
     },
@@ -360,16 +370,15 @@ ir::OperandOpt IR::expr_operand(ir::Function &fn, const ast::Node *n)
       return val;
     },
     [&](ast::Deref d) -> ir::OperandOpt {
-      auto res = expr_operand(fn, d.operand);
-      if (!res) return std::nullopt;
-      return emit_load(fn, *res);
+      auto loc = lvalue_operand(fn, n);
+      if (!loc) return std::nullopt;
+      return emit_load(fn, *loc);
     },
     [&](ast::AddrOf ao) -> ir::OperandOpt {
       auto loc = lvalue_operand(fn, ao.operand);
       if (!loc) return std::nullopt;
-      if (holds_one_of<ir::operand::Slt, ir::operand::Glb>(*loc)) {
-        return emit_addrof(fn, *loc);
-      } else return loc;
+      // TODO: Fold &*p into p if loc holds Ptr (-O1)
+      return emit_addrof(fn, *loc);
     },
     [&](ast::Name ident) -> ir::OperandOpt {
       auto name = ident.name;
@@ -385,16 +394,16 @@ ir::OperandOpt IR::expr_operand(ir::Function &fn, const ast::Node *n)
           return emit_addrof(fn, ir::operand::Lbl{name});
         },
         [&](const ir::sym::Auto &v) {
-          ir::Operand slot = ir::operand::Slt{v.slot};
+          ir::operand::Slt slot = {v.slot};
           if (v.size) return emit_addrof(fn, slot);
           else return emit_load(fn, slot);
         },
         [&](const ir::sym::Param &v) {
-          ir::Operand slot = ir::operand::Slt{v.slot};
+          ir::operand::Slt slot = {v.slot};
           return emit_load(fn, slot);
         },
         [&](const ir::sym::Global &v) {
-          ir::Operand g = ir::operand::Glb{v.is_vector, name};
+          ir::operand::Glb g = {v.is_vector, name};
           return v.is_vector ? emit_addrof(fn, g) : emit_load(fn, g);
         }
       );
@@ -407,6 +416,7 @@ ir::OperandOpt IR::expr_operand(ir::Function &fn, const ast::Node *n)
 
 ir::OperandOpt IR::const_operand(const ir::Scope &scope, const ast::Node *n)
 {
+  // TODO: Constant folder (-O1)
   return match<ir::OperandOpt>(n,
     [&](ast::Number num)        -> ir::OperandOpt { return make_imm(num.value); },
     [&](ast::Char ch)           -> ir::OperandOpt { return make_imm(ch.value); },
@@ -435,7 +445,7 @@ ir::OperandOpt IR::const_operand(const ir::Scope &scope, const ast::Node *n)
 
 ir::Operand IR::make_str(const std::string &str)
 {
-  // TODO: String interning here
+  // TODO: String interning here (-O1)
   m_module.strings.push_back(str);
   return ir::operand::Str{(int)m_module.strings.size() - 1};
 }
@@ -480,27 +490,28 @@ std::string ir::Module::to_string(size_t indentation) const
           if (result.size() != start) result += ", ";
           result += str;
         };
-        auto append_op = [&](const Operand &o){ append_str(o.to_string()); };
+
+        auto append = [&]<typename T>(const T &o){ append_str(o.to_string()); };
 
         match(op,
           [&](const None   &v) {},
-          [&](const Load   &v) { append_op(v.dst); append_op(v.src); },
-          [&](const Store  &v) { append_op(v.dst); append_op(v.src); },
-          [&](const Ret    &v) { append_op(v.value); },
-          [&](const AddrOf &v) { append_op(v.dst); append_op(v.value); },
-          [&](const Jmp    &v) { append_op(v.block); },
-          [&](const Br     &v) { append_op(v.cond); append_op(v.then_b); append_op(v.else_b); },
+          [&](const Load   &v) { append(v.dst); append(v.src); },
+          [&](const Store  &v) { append(v.dst); append(v.src); },
+          [&](const Ret    &v) { append(v.value); },
+          [&](const AddrOf &v) { append(v.dst); append(v.value); },
+          [&](const Jmp    &v) { append(v.block); },
+          [&](const Br     &v) { append(v.cond); append(v.then_b); append(v.else_b); },
           [&](const Call   &v) {
-            append_op(v.callee); append_op(v.retval);
-            for (auto &a : v.args) append_op(a);
+            append(v.callee); append(v.retval);
+            for (auto &a : v.args) append(a);
           },
           [&](const Binary &v) {
             append_str(ir::to_string(v.type));
-            append_op(v.dst); append_op(v.lhs); append_op(v.rhs);
+            append(v.dst); append(v.lhs); append(v.rhs);
           },
           [&](const Unary  &v) {
             append_str(ir::to_string(v.type));
-            append_op(v.dst); append_op(v.value);
+            append(v.dst); append(v.value);
           }
         );
 
