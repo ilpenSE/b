@@ -25,6 +25,15 @@ protected:
   const Target &m_target;
   std::unique_ptr<as::Dialect> m_dialect;
 
+  void emit(x86_64::Instr instr)
+  { m_dialect->instr(instr); }
+
+  void emit(x86_64::Instr instr, const x86_64::Operand &o)
+  { m_dialect->instr(instr, o); }
+
+  void emit(x86_64::Instr instr, const x86_64::Operand &dst, const x86_64::Operand &src)
+  { m_dialect->instr(instr, dst, src); }
+
   virtual void gen_func_prolog(const ir::Function &fn) = 0;
   virtual void gen_func_epilog() = 0;
   virtual void emit_op(const ir::Function &fn, as::Label label, const ir::Op &op) = 0;

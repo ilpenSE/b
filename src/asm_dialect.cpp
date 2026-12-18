@@ -78,9 +78,25 @@ void Fasm::instr(x86_64::Instr instr, const x86_64::Operand &operand)
 {
   indent();
   emit("{} ", instr);
-  if (auto l = std::get_if<as::Label>(&operand); l) {
-    emitln("{}", *l);
-  } else emitln("{}", operand);
+
+  switch (instr) {
+  case x86_64::Instr::Idiv:
+    emit_prefix_if_needed(operand); break;
+  default: break;
+  }
+
+  emitln("{}", operand);
+}
+
+void Fasm::emit_prefix_if_needed(const x86_64::Operand &dst, const std::optional<const x86_64::Operand> &src)
+{
+  auto ps = match<Width>(dst,
+                         [&](x86_64::Mem m){
+                           return src ? (holds<x86_64::Reg>(*src) ? Width::Count : m.width) : m.width;
+                         },
+                         [&](one_of<as::GlbSym, as::StrSym>auto const &){ return Width::B64; },
+                         [&](auto&){ return Width::Count; });
+  if (ps != Width::Count) emit("{} ", size_prefix(ps));
 }
 
 void Fasm::instr(x86_64::Instr instr, const x86_64::Operand &dst, const x86_64::Operand &src)
@@ -90,13 +106,12 @@ void Fasm::instr(x86_64::Instr instr, const x86_64::Operand &dst, const x86_64::
 
   bool dst_brackets = false;
 
-  // mov <size_prefix> <dst> <src> specification
-  if (instr == x86_64::Instr::mov) {
-    auto prefix_size = match<Width>(dst,
-                                    [&](x86_64::Mem m){ return m.width; },
-                                    [&](one_of<as::GlbSym, as::StrSym>auto const &){ return Width::B64; },
-                                    [&](auto&){ return Width::Count; });
-    if (prefix_size != Width::Count) emit("{} ", size_prefix(prefix_size));
+  switch (instr) {
+  case x86_64::Instr::Mov: case x86_64::Instr::Add: case x86_64::Instr::Sub:
+  case x86_64::Instr::Neg: case x86_64::Instr::Test: case x86_64::Instr::And:
+  case x86_64::Instr::Or: case x86_64::Instr::Cmp:
+    emit_prefix_if_needed(dst, src); break;
+  default: break;
   }
 
   if (dst_brackets) emit("[{}]", dst);

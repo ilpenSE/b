@@ -24,6 +24,7 @@ constexpr const Token ops[] = {
   {TokenType::Semicolon, ";"}, {TokenType::Comma, ","},
   {TokenType::Eq, "="},        {TokenType::Plus, "+"},
   {TokenType::Minus, "-"},     {TokenType::Not, "!"},
+  {TokenType::Slash, "/"},
 };
 
 constexpr auto make_ops_table()

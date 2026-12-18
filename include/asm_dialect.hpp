@@ -75,6 +75,7 @@ struct Fasm : Dialect {
   void instr(x86_64::Instr instr, const x86_64::Operand &dst, const x86_64::Operand &src) override;
   void instr(x86_64::Instr instr, const x86_64::Operand &operand) override;
   void instr(x86_64::Instr instr) override;
+  void emit_prefix_if_needed(const x86_64::Operand &dst, const std::optional<const x86_64::Operand> &src = std::nullopt);
 };
 
 } // namespace as

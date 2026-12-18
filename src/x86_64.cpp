@@ -11,7 +11,7 @@ void Codegen::emit_op(const ir::Function &fn, as::Label label, const ir::Op &op)
         [&](const ir::Store  &v) { load(make_operand(v.dst), make_operand(v.src)); },
         [&](const ir::Ret    &v) {
           load_to_reg(m_abi->ret, make_operand(v.value));
-          m_dialect->instr(Instr::jmp, codegen::epilog_lbl);
+          emit(Instr::Jmp, codegen::epilog_lbl);
         },
         [&](const ir::AddrOf &v) {
           lea(map_reg(v.dst), make_operand(v.value));
@@ -28,12 +28,47 @@ void Codegen::emit_op(const ir::Function &fn, as::Label label, const ir::Op &op)
             load_to_reg(m_abi->int_args[i], make_operand(v.args[i]));
           }
 
-          m_dialect->instr(Instr::call, v.callee.name);
+          emit(Instr::Call, v.callee.name);
           // TODO: Make this more efficient by modifying register allocator (-O1)
           load(map_reg(v.retval), m_abi->ret);
         },
-        [&](const ir::Binary &v) { todo("Binary"); },
-        [&](const ir::Unary  &v) { todo("Unary"); }
+        [&](const ir::Binary &v) {
+          switch (v.type) {
+          case ir::BinOp::Add: case ir::BinOp::Sub:
+          case ir::BinOp::And: case ir::BinOp::Or:
+            arith(v.type, v);
+            break;
+          case ir::BinOp::Mult: imul(v); break;
+          case ir::BinOp::Div:  idiv("rax", v); break;
+          case ir::BinOp::Mod:  idiv("rdx", v); break;
+          case ir::BinOp::Shl: case ir::BinOp::Shr:
+            bitsh(v.type, v);
+            break;
+          case ir::BinOp::Gt: case ir::BinOp::Ge:
+          case ir::BinOp::Lt: case ir::BinOp::Le:
+          case ir::BinOp::Eq: case ir::BinOp::NotEq:
+            cmp(v.type, v);
+            break;
+          default: todo();
+          }
+        },
+        [&](const ir::Unary  &v) {
+          auto dst = map_reg(v.dst);
+          load(dst, make_operand(v.value));
+
+          switch (v.type) {
+            case ir::UnaryOp::Neg: {
+              emit(Instr::Neg, dst);
+            } break;
+          case ir::UnaryOp::Not: {
+            bool sc = arith_scratch(Instr::Test, dst, dst);
+            emit(Instr::Sete, Reg("al"));
+            emit(Instr::Movzx, sc ? m_abi->scratch2 : dst, Reg("al"));
+            if (sc) emit(Instr::Mov, dst, m_abi->scratch2);
+          } break;
+          default: break;
+          }
+        }
        );
 }
 
@@ -45,36 +80,131 @@ void Codegen::load(const Operand &dst, const Operand &src)
        [&](as::External) { mov(dst, src); },
        [&](as::GlbSym)   { lea(dst, src); },
        [&](one_of<as::GlbAddr, as::StrAddr>auto const& a) { mov(a, src); },
-       // you still have to write this even though you cover all of the cases because this is C++ and error messages doesn't help you as usual
        [&](auto&){ unreachable(); }
        );
 }
 
-void Codegen::mov(const Operand &dst, const Operand &src)
+void Codegen::cmp(ir::BinOp op, const ir::Binary &b)
+{
+  Instr i;
+  switch (op) {
+  case ir::BinOp::Eq:    i = Instr::Sete;  break;
+  case ir::BinOp::NotEq: i = Instr::Setne; break;
+  case ir::BinOp::Ge:    i = Instr::Setge; break;
+  case ir::BinOp::Gt:    i = Instr::Setg;  break;
+  case ir::BinOp::Lt:    i = Instr::Setl;  break;
+  case ir::BinOp::Le:    i = Instr::Setle; break;
+  default: unreachable();
+  }
+
+  auto dst = map_reg(b.dst);
+  load(dst, make_operand(b.lhs));
+  auto rhs = make_operand(b.rhs);
+  bool sc = arith_scratch(Instr::Cmp, dst, rhs);
+  emit(i, Reg("al"));
+  emit(Instr::Movzx, sc ? m_abi->scratch2 : dst, Reg("al"));
+  if (sc) emit(Instr::Mov, dst, m_abi->scratch2);
+}
+
+// if rhs isn't constant, rhs >= 64 or rhs < 0
+// behavior is undefined according to C11 6.5.7 and B specification
+// But x86 masks the count
+void Codegen::bitsh(ir::BinOp op, const ir::Binary &b)
+{
+  Instr i;
+  if (op == ir::BinOp::Shl) i = Instr::Shl;
+  else if (op == ir::BinOp::Shr) i = Instr::Shr;
+  else unreachable();
+
+  auto dst = map_reg(b.dst);
+  load(dst, make_operand(b.lhs));
+  auto rhs = make_operand(b.rhs);
+
+  if (auto it = std::get_if<as::Imm>(&rhs); it) {
+    if (it->value < 0 || it->value >= 64) {
+      emit(Instr::Xor, dst, dst);
+    } else emit(i, dst, *it);
+  } else {
+    // Others go through cl register
+    load_to_reg("rcx", rhs);
+    emit(i, dst, Reg("cl"));
+  }
+}
+
+void Codegen::idiv(const Reg &idiv_res, const ir::Binary &b)
+{
+  load_to_reg(Reg("rax"), make_operand(b.lhs));
+  emit(Instr::Cqo);
+  auto rhs = make_operand(b.rhs);
+  if (auto it = std::get_if<as::Imm>(&rhs); it) {
+    load_to_reg(m_abi->scratch2, *it);
+    emit(Instr::Idiv, m_abi->scratch2);
+  } else emit(Instr::Idiv, rhs);
+  load(map_reg(b.dst), idiv_res);
+}
+
+void Codegen::imul(const ir::Binary &b)
+{
+  auto dst = map_reg(b.dst);
+  load(dst, make_operand(b.lhs));
+
+  // imul's destination operand HAVE TO be register for some reason
+  Reg eff_reg; bool use_sc = false;
+  if (auto r = std::get_if<Reg>(&dst); r) eff_reg = *r;
+  else { eff_reg = m_abi->scratch2; use_sc = true; }
+
+  emit(Instr::Imul, eff_reg, make_operand(b.rhs));
+  if (use_sc) load(dst, m_abi->scratch2);
+}
+
+void Codegen::arith(ir::BinOp op, const ir::Binary &b)
+{
+  Instr i;
+  switch (op) {
+  case ir::BinOp::Add:  i = Instr::Add; break;
+  case ir::BinOp::Sub:  i = Instr::Sub; break;
+  case ir::BinOp::And:  i = Instr::And; break;
+  case ir::BinOp::Or:   i = Instr::Or; break;
+  default: unreachable();
+  }
+
+  auto dst = map_reg(b.dst);
+  auto rhs = make_operand(b.rhs);
+  load(dst, make_operand(b.lhs));
+
+  if (arith_scratch(i, dst, rhs)) emit(Instr::Mov, dst, m_abi->scratch2);
+}
+
+bool Codegen::scratch(const Reg &sc_reg, Instr instr, const Operand &dst, const Operand &src)
 {
   int64_t imm = 0;
   if (auto it = std::get_if<as::Imm>(&src); it) {
     imm = it->value;
   }
 
-  if (dst.is_mem() && (src.is_mem() || !fits_i32(imm))) {
-    m_dialect->instr(Instr::mov, m_abi->scratch, src);
-    m_dialect->instr(Instr::mov, dst, m_abi->scratch);
-  } else m_dialect->instr(Instr::mov, dst, src);
+  bool use_sc = dst.is_mem();
+  use_sc &= src.is_mem() || !fits_i32(imm);
+
+  if (use_sc) {
+    emit(Instr::Mov, sc_reg, dst);
+    emit(instr, sc_reg, src);
+  } else emit(instr, dst, src);
+
+  return use_sc;
 }
 
 void Codegen::lea(const Operand &dst, const Operand &src)
 {
   if (dst.is_mem()) {
-    m_dialect->instr(Instr::lea, m_abi->scratch, src);
-    m_dialect->instr(Instr::mov, dst, m_abi->scratch);
-  } else m_dialect->instr(Instr::lea, dst, src);
+    emit(Instr::Lea, m_abi->scratch, src);
+    emit(Instr::Mov, dst, m_abi->scratch);
+  } else emit(Instr::Lea, dst, src);
 }
 
 void Codegen::load_to_mem(const Mem &mem, const Operand &src)
 {
   match(src,
-        [&](Reg) { m_dialect->instr(Instr::mov, mem, src); },
+        [&](Reg) { emit(Instr::Mov, mem, src); },
         [&](one_of<Mem, as::GlbSym, as::StrSym>auto const&) {
           mov(mem, src);
         },
@@ -91,10 +221,10 @@ void Codegen::load_to_mem(const Mem &mem, const Operand &src)
 void Codegen::load_to_reg(const Reg &reg, const Operand &src)
 {
   match(src,
-    [&](one_of<as::Imm, Reg> auto &)                   { m_dialect->instr(Instr::mov, reg, src); },
-    [&](one_of<as::StrAddr, as::GlbAddr>auto const &)  { m_dialect->instr(Instr::lea, reg, src); },
-    [&](one_of<as::StrSym, as::GlbSym>auto const&)     { m_dialect->instr(Instr::mov, reg, src); },
-    [&](const Mem &m)                                  { m_dialect->instr(Instr::mov, reg, src); },
+    [&](one_of<as::Imm, Reg> auto &)                   { emit(Instr::Mov, reg, src); },
+    [&](one_of<as::StrAddr, as::GlbAddr>auto const &)  { emit(Instr::Lea, reg, src); },
+    [&](one_of<as::StrSym, as::GlbSym>auto const&)     { emit(Instr::Mov, reg, src); },
+    [&](const Mem &m)                                  { emit(Instr::Mov, reg, src); },
     [&](auto &)                                        { todo(); }
   );
 }
@@ -125,19 +255,19 @@ void Codegen::gen_func_prolog(const ir::Function &fn)
   sf.outgoing_size = sf.has_calls ? sf.shadow_space + 8 * sf.max_stack_args : 0;
 
   // TODO: Omit rbp (frame pointer) in -O2
-  m_dialect->instr(Instr::push, rbp);
-  m_dialect->instr(Instr::mov, rbp, rsp);
+  emit(Instr::Push, rbp);
+  emit(Instr::Mov, rbp, rsp);
 
   // Save callee-saved registers
   for (const Reg r : sf.saved_regs) {
-    m_dialect->instr(Instr::push, r);
+    emit(Instr::Push, r);
   }
 
   size_t frame_size = sf.frame_size();
-  if (frame_size) m_dialect->instr(Instr::sub, rsp, as::Imm{(int64_t)frame_size});
+  if (frame_size) emit(Instr::Sub, rsp, as::Imm{(int64_t)frame_size});
 
   for (size_t i = 0; i < sf.regparams_count; i++)
-    m_dialect->instr(Instr::mov, Mem{.base=rbp, .disp=sf.slot_offset(i)}, m_abi->int_args[i]);
+    emit(Instr::Mov, Mem{.base=rbp, .disp=sf.slot_offset(i)}, m_abi->int_args[i]);
 }
 
 void Codegen::gen_func_epilog()
@@ -145,18 +275,18 @@ void Codegen::gen_func_epilog()
   if (!sf.saved_regs.empty()) {
     // Free the stack frame (locals + reg params + spills)
     size_t frame_size = sf.frame_size();
-    if (frame_size) m_dialect->instr(Instr::lea, rsp, Mem{.base=rbp, .disp=-8 * int(sf.saved_regs.size())});
+    if (frame_size) emit(Instr::Lea, rsp, Mem{.base=rbp, .disp=-8 * int(sf.saved_regs.size())});
 
     // Restore callee-saved registers in reverse order which we pushed
     for (auto it = sf.saved_regs.rbegin(); it != sf.saved_regs.rend(); ++it) {
-      m_dialect->instr(Instr::pop, *it);
+      emit(Instr::Pop, *it);
     }
 
     // TODO: Omit leave and pop rbp if -fomit-frame-pointer is set (-O2)
-    m_dialect->instr(Instr::pop, rbp);
-  } else m_dialect->instr(Instr::leave);
+    emit(Instr::Pop, rbp);
+  } else emit(Instr::Leave);
 
-  m_dialect->instr(Instr::ret);
+  emit(Instr::Ret);
 }
 
 } // namespace x86_64

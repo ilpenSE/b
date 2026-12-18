@@ -205,7 +205,8 @@ int main(int argc, char **argv)
   std::vector<std::string> link_cmd{};
   for (File &f : input_files) {
     defer {
-      if (f.nerr != 0) eprintln("total errors: {}", f.nerr);
+      if (f.nwrn != 0) eprintln("total warnings: {}", f.nwrn);
+      if (f.nerr != 0) eprintln("total errors:   {}", f.nerr);
     };
 
     Lexer lexer(f);

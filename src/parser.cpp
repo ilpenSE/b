@@ -293,7 +293,7 @@ ast::Node *Parser::parse_atom()
     std::string escaped = escape_chars(m_tok);
     uint64_t value = 0;
     size_t n = escaped.size();
-    if (n > 8) diag_error({.len=n}, "too many characters ({}) in a literal maximum can be 8", n);
+    if (n > 8) diag_error({.loc=m_tok.loc, .len=n}, "too many characters ({}) in a literal maximum can be 8", n);
     else if (n == 0) diag_error("empty character literals are not allowed");
     else value = pack_chars(escaped);
     return node(ast::Char{value}, saved_loc);
@@ -429,7 +429,8 @@ ast::Node *Parser::parse_postfix()
     } else if (m_tok.type == TokenType::Inc || m_tok.type == TokenType::Dec) {
       TokenType op = m_tok.type;
       if (!is_lvalue(e)) {
-        diag_error({.len=2}, "lvalue required in post-{} operator", (op == TokenType::Inc ? "increment" : "decrement"));
+        diag_error({.loc=m_tok.loc, .len=2}, "lvalue required in post-{} operator",
+                   (op == TokenType::Inc ? "increment" : "decrement"));
       }
       consume();
       e = node(ast::IncDec{.prefix=false, .op=op, .value=e}, e->loc);
@@ -493,7 +494,7 @@ std::string Parser::escape_chars(Token lit)
       case '\'': v.push_back('\''); break;
       case 'n': v.push_back('\n'); break;
       default: {
-        diag_error({.off=size_t(it - sv.cbegin() - 1), .len=2}, "invalid escape character: '*{}'", *it);
+        diag_error({.loc=m_tok.loc, .off=size_t(it - sv.cbegin() - 1), .len=2}, "invalid escape character: '*{}'", *it);
         return v;
       }
       }

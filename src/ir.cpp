@@ -371,7 +371,14 @@ ir::OperandOpt IR::expr_operand(ir::Function &fn, const ast::Node *n)
       auto rhs = expr_operand(fn, bo.rhs);
       if (!rhs) return std::nullopt;
 
-      return emit_binop(fn, ir::binop_of(bo.op), *lhs, *rhs);
+      auto op = ir::binop_of(bo.op);
+      if (op == ir::BinOp::Shl || op == ir::BinOp::Shr) {
+        if (!holds<ir::operand::Imm>(*rhs)) {
+          diag_warning(bo.rhs->loc, "right operand of shift operator isn't constant, result may be unexpected");
+        }
+      }
+
+      return emit_binop(fn, op, *lhs, *rhs);
     },
     [&](const ast::IncDec &id) -> ir::OperandOpt {
       auto loc = lvalue_operand(fn, id.value);

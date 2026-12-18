@@ -111,6 +111,7 @@ struct File {
   std::string content;
   std::vector<size_t> line_starts;
   size_t nerr = 0;
+  size_t nwrn = 0;
 
   void index_lines() {
     line_starts.push_back(0);
@@ -141,7 +142,9 @@ struct File {
     eprintln("{}:{}:{}: {}: {}", name, opts.loc.row + 1, opts.loc.col + 1, level, msg);
     eprintln("{:5} | {}", opts.loc.row + 1, l);
     eprintln("      | {}{}", std::string(opts.loc.col + opts.off, ' '), std::string(std::max<size_t>(opts.len, 1), '^'));
-    nerr++;
+
+    if (level == DiagLevel::warning) nwrn++;
+    else if (level == DiagLevel::error) nerr++;
   }
 
   template <typename... Args>
@@ -349,19 +352,37 @@ namespace codegen {
 namespace x86_64 {
 
 #define X86_64_INSTRS \
-  X(mov) \
-  X(lea) \
-  X(push) \
-  X(pop) \
-  X(add) \
-  X(sub) \
-  X(leave) \
-  X(ret) \
-  X(jmp) \
-  X(call) \
+  X(Mov, "mov") \
+  X(Lea, "lea") \
+  X(Push, "push") \
+  X(Pop, "pop") \
+  X(Add, "add") \
+  X(Sub, "sub") \
+  X(Imul, "imul") \
+  X(Idiv, "idiv") \
+  X(Leave, "leave") \
+  X(Ret, "ret") \
+  X(Jmp, "jmp") \
+  X(Call, "call") \
+  X(Neg, "neg") \
+  X(Test, "test") \
+  X(Sete, "sete") \
+  X(Setne, "setne") \
+  X(Setl, "setl") \
+  X(Setle, "setle") \
+  X(Setg, "setg") \
+  X(Setge, "setge") \
+  X(Movzx, "movzx") \
+  X(Cqo, "cqo") \
+  X(And, "and") \
+  X(Or, "or") \
+  X(Shl, "shl") \
+  X(Shr, "shr") \
+  X(Xor, "xor") \
+  X(Cmp, "cmp") \
 
 enum class Instr {
-#define X(E) E,
+#define X(E, _) E,
 X86_64_INSTRS
 #undef X
 };
@@ -369,7 +390,7 @@ X86_64_INSTRS
 constexpr std::string_view to_string(Instr instr)
 {
   switch (instr) {
-#define X(E) case Instr::E: return #E;
+#define X(E, S) case Instr::E: return S;
 X86_64_INSTRS
 #undef X
   }
