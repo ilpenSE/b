@@ -1,6 +1,7 @@
 #ifndef FLAG_HPP
 #define FLAG_HPP
 
+#include <cassert>
 #include <optional>
 #include <charconv>
 #include <string_view>
@@ -11,26 +12,57 @@ namespace flag {
 inline const char *shift(int &argc, char **&argv)
 { return argc == 0 ? nullptr : (argc--, *argv++); }
 
-enum class Kind : unsigned char { Bool, Int, Str };
+enum class Kind : unsigned char {
+  None = 0,
+  Bool = 1 << 0,
+  Int = 1 << 1,
+  Str = 1 << 2,
+  Directive = 1 << 3,
+};
+
+inline constexpr Kind operator |(Kind lhs, Kind rhs) {
+  return static_cast<Kind>(
+    static_cast<std::underlying_type_t<Kind>>(lhs) |
+    static_cast<std::underlying_type_t<Kind>>(rhs)
+  );
+}
+
+inline constexpr Kind& operator |=(Kind& lhs, Kind rhs)
+{ lhs = lhs | rhs; return lhs; }
+
+inline constexpr Kind operator &(Kind lhs, Kind rhs) {
+  return static_cast<Kind>(
+    static_cast<std::underlying_type_t<Kind>>(lhs) &
+    static_cast<std::underlying_type_t<Kind>>(rhs)
+  );
+}
+
+inline constexpr bool operator ==(Kind lhs, Kind rhs) {
+  return static_cast<std::underlying_type_t<Kind>>(lhs) ==
+         static_cast<std::underlying_type_t<Kind>>(rhs);
+}
+
+inline constexpr bool operator !=(Kind lhs, Kind rhs)
+{ return !(lhs == rhs); }
+
+inline constexpr bool is_set(Kind perms, Kind value)
+{ return (perms & value) != Kind::None; }
 
 struct Spec {
   std::string_view name;
-  std::string_view alias{};
   std::string_view desc{};
+  std::string_view alias{};
   Kind kind = Kind::Bool;
-  std::source_location defined_at;
-
-  consteval Spec(std::string_view name, std::string_view desc, std::string_view alias = {}, Kind kind = Kind::Bool,
-                 std::source_location loc = std::source_location::current())
-  : name(name), alias(alias), desc(desc), kind(kind), defined_at(loc) {}
+  std::source_location defined_at = std::source_location::current();
 };
 
 template <std::size_t N>
 struct Table {
   std::array<Spec, N> specs;
 
-  template <typename... S>
-  constexpr Table(S... s) : specs{s...} {
+  consteval Table(const Spec (&s)[N]) {
+    for (size_t i = 0; i < N; i++) specs[i] = s[i];
+
     for (size_t i = 0; i < N; i++) {
       for (size_t j = i + 1; j < N; j++) {
         if (specs[i].name == specs[j].name)
@@ -39,9 +71,6 @@ struct Table {
     }
   }
 };
-
-template <typename... S>
-Table(S...) -> Table<sizeof...(S)>;
 
 struct Value {
   bool set = false;
@@ -96,20 +125,32 @@ public:
         arg = arg.substr(0, eq);
       }
 
+      bool dir_no = false;
+      if (arg.starts_with("-f")) {
+        auto chopped = arg;
+        chopped.remove_prefix(2);
+        if (chopped.starts_with("no-")) { dir_no = true; arg.remove_prefix(3); }
+        auto idx = find(chopped);
+        if (idx != N && is_set(m_specs[idx].kind, Kind::Directive)) arg = chopped;
+      }
+
       auto idx = find(arg);
       if (idx == N) {
         std::fprintf(stderr, "ERROR: unknown option: %.*s\n", (int)arg.size(), arg.data());
         return false;
       }
 
-      m_vals[idx].set = true;
-      if (m_specs[idx].kind == Kind::Bool) continue;
-      if (inline_val.has_value()) m_vals[idx].str = *inline_val;
-      else if (i + 1 < argc)      m_vals[idx].str = argv[++i];
-      else {
-        std::fprintf(stderr, "ERROR: %.*s requires a value\n", (int)arg.size(), arg.data());
-        return false;
+      if (is_set(m_specs[idx].kind, Kind::Directive)) m_vals[idx].set = !dir_no;
+      else m_vals[idx].set = true;
+      if (is_set(m_specs[idx].kind, Kind::Str)) {
+        if (inline_val.has_value()) m_vals[idx].str = *inline_val;
+        else if (i + 1 < argc)      m_vals[idx].str = argv[++i];
+        else {
+          std::fprintf(stderr, "ERROR: %.*s requires a value\n", (int)arg.size(), arg.data());
+          return false;
+        }
       }
+      if (is_set(m_specs[idx].kind, Kind::Bool)) continue;
     }
 
     argc = out;
@@ -117,9 +158,12 @@ public:
     return true;
   }
 
-  // Get if a flag is set (provided) or not
-  // get_bool can be alias to this
-  bool has(std::string_view name) const { return m_vals[find(name)].set; }
+  // Get if a flag is set (provided for boolean, no -fno-* provided for directives) or not
+  bool has(std::string_view name) const {
+    auto idx = find(name);
+    assert(idx != N);
+    return m_vals[idx].set;
+  }
 
   // Get string value of certain flag
   // Flag can be --key=value or --key value
@@ -145,16 +189,40 @@ public:
   }
 
   // Print usage and options
+  // Copyright: https://github.com/ilpenSE
   void usage(const char *prog, FILE *f = stdout) const
   {
     std::fprintf(f, "Usage: %s %.*s\n", prog, (int)m_usage_str.size(), m_usage_str.data());
     std::fprintf(f, "Options:\n");
+    constexpr int fno_s = sizeof("-fno-")-1;
+    constexpr int f_s   = sizeof("-f")-1;
+    int max_alias_size, max_name_size = 0;
     for (const auto &s : m_specs) {
-      std::fprintf(stderr, "  %-4.*s %c %-14.*s: %.*s\n",
-                   (int)s.alias.size(), s.alias.data(),
-                   s.alias.size() > 0 ? '|' : ' ',
-                   (int)s.name.size(), s.name.data(),
-                   (int)s.desc.size(), s.desc.data());
+      max_alias_size = std::max<int>(max_alias_size, (int)s.alias.size());
+      int n = (int)s.name.size();
+      if (is_set(s.kind, Kind::Directive)) n += fno_s;
+      max_name_size  = std::max<int>(max_name_size, n);
+    }
+
+    for (const auto &s : m_specs) {
+      bool is_dir = is_set(s.kind, Kind::Directive);
+      int n = fprintf(f, "  %-*.*s %c ",
+                      max_alias_size,
+                      (int)s.alias.size(), s.alias.data(),
+                      s.alias.size() > 0 ? '|' : ' ');
+      fprintf(f, "%s%.*s: %*s%s%.*s\n",
+              is_dir ? "-f" : "",
+              (int)s.name.size(), s.name.data(),
+              max_name_size - ((int)s.name.size() + is_dir*f_s), "",
+              is_dir ? "Enables " : "",
+              (int)s.desc.size(), s.desc.data());
+      if (is_dir) {
+        fprintf(f, "%*s-fno-%.*s: %*sDisables %.*s\n",
+                n, "",
+                (int)s.name.size(), s.name.data(),
+                max_name_size - ((int)s.name.size() + fno_s), "",
+                (int)s.desc.size(), s.desc.data());
+      }
     }
   }
 };

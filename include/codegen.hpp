@@ -13,12 +13,14 @@ public:
   std::string generate();
 
 protected:
-  Codegen(const ir::Module &mod, const ir::Scope &scope, const Target &t, std::unique_ptr<as::Dialect> dialect) :
-    m_asm({}), m_ir(mod), m_global(scope), m_target(t), m_dialect(std::move(dialect))
+  Codegen(const CompilerConfig &cfg, const ir::Module &mod, const ir::Scope &scope,
+          const Target &t, std::unique_ptr<as::Dialect> dialect) :
+    m_cfg(cfg), m_asm({}), m_ir(mod), m_global(scope), m_target(t), m_dialect(std::move(dialect))
   {
     m_dialect->out = &m_asm;
   }
 
+  const CompilerConfig &m_cfg;
   std::string m_asm;
   const ir::Module &m_ir;
   const ir::Scope &m_global;

@@ -403,6 +403,7 @@ using OperandOpt = std::optional<Operand>;
 
 class IR {
   File &m_tu;
+  const CompilerConfig &m_cfg;
   ir::Module m_module{};
   ir::Scope m_global{};
 
@@ -541,7 +542,7 @@ DIAG_LEVELS
 #undef X
 
 public:
-  IR(File &f) : m_tu(f) {}
+  IR(File &f, const CompilerConfig &cfg) : m_tu(f), m_cfg(cfg) {}
 
   static ir::Operand make_imm(int64_t val) {
     return ir::operand::Imm{val};

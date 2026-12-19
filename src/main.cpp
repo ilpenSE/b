@@ -10,7 +10,6 @@
 #include <vector>
 #include <memory>
 #include <ranges>
-#include <algorithm>
 
 #include <cassert>
 #include <cstring>
@@ -18,16 +17,21 @@
 void dump_ast(const ast::Program &program, std::string &out, int depth = 0);
 void dumper(const ast::Node *n, std::string &out, int depth);
 
-constexpr flag::Table tbl{
-  flag::Spec{"--help", "Print this help message", "-h"},
-  flag::Spec{"--dump-ast", "Dumps AST of each file"},
-  flag::Spec{"--output", "Set output file", "-o", flag::Kind::Str},
-  flag::Spec{"--emit-ir", "Emit intermediate representation of compiled source code"},
-  flag::Spec{"--target", "Specify target compiled to", "-t", flag::Kind::Str},
-  flag::Spec{"-S", "Emit assembly of compiled source code"},
-  flag::Spec{"--list-targets", "List compilation targets"},
-  flag::Spec{"--debug", "Shows commands and their outputs"},
-};
+constexpr flag::Table tbl{{
+  {.name="--output",       .desc="Set output file",            .alias="-o", .kind=flag::Kind::Str},
+  {.name="--target",       .desc="Specify target compiled to", .alias="-t", .kind=flag::Kind::Str},
+  {.name="--list-targets", .desc="List compilation targets",   .alias="--targets", },
+  {.name="--dump-ast",     .desc="Dumps AST of each file"},
+  {.name="--emit-ir",      .desc="Emit intermediate representation of compiled source code"},
+  {.name="-S",             .desc="Emit assembly of compiled source code"},
+  {.name="-O0",            .desc="Don't optimize"},
+  {.name="-O1",            .desc="Optimize at level 1"},
+  {.name="--debug",        .desc="Shows commands and their outputs"},
+  {.name="fold-consts",    .desc="constant folding (not implemented yet)",         .kind=flag::Kind::Directive},
+  {.name="register-alloc", .desc="register allocation",      .kind=flag::Kind::Directive},
+  {.name="merge-strings",  .desc="string merging/interning", .kind=flag::Kind::Directive},
+  {.name="--help",         .desc="Print this help message",  .alias="-h"},
+}};
 
 constexpr auto targets = std::to_array<std::string_view>({
   "x86_64-fasm-linux", "x86_64-fasm-windows",
@@ -73,7 +77,7 @@ std::optional<size_t> find_target(std::string_view target)
   return std::nullopt;
 }
 
-std::unique_ptr<Codegen> make_codegen(const Target &t, Assembler assembler, const ir::Module &mod, const ir::Scope &s)
+std::unique_ptr<Codegen> make_codegen(const CompilerConfig &cfg, const Target &t, Assembler assembler, const ir::Module &mod, const ir::Scope &s)
 {
   std::unique_ptr<as::Dialect> dialect;
   switch (assembler) {
@@ -82,7 +86,7 @@ std::unique_ptr<Codegen> make_codegen(const Target &t, Assembler assembler, cons
   }
 
   switch (t.arch) {
-  case Arch::X86_64: return std::make_unique<x86_64::Codegen>(mod, s, t, std::move(dialect));
+  case Arch::X86_64: return std::make_unique<x86_64::Codegen>(cfg, mod, s, t, std::move(dialect));
   case Arch::AARCH64: todo("aarch64 is not supported");
   case Arch::None: case Arch::Count: return nullptr;
   }
@@ -199,6 +203,8 @@ int main(int argc, char **argv)
 
   bool debug = p.has("--debug");
 
+  auto cfg = CompilerConfig::make(p);
+
   // Main loop of each file
   int ret = 0;
   bool link = true;
@@ -209,8 +215,8 @@ int main(int argc, char **argv)
       if (f.nerr != 0) eprintln("total errors:   {}", f.nerr);
     };
 
-    Lexer lexer(f);
-    Parser parser(lexer, f);
+    Lexer lexer(f, cfg);
+    Parser parser(lexer, f, cfg);
 
     ast::Program program = parser.parse_program();
     if (f.nerr != 0) { ret = 1; continue; }
@@ -228,7 +234,7 @@ int main(int argc, char **argv)
       continue;
     }
 
-    IR irg(f);
+    IR irg(f, cfg);
     const auto &[module, gscope] = irg.generate(program);
     if (f.nerr != 0) { ret = 1; continue; }
 
@@ -242,7 +248,7 @@ int main(int argc, char **argv)
     }
 
     // Assembly generation
-    auto cg = make_codegen(target, assembler, module, gscope);
+    auto cg = make_codegen(cfg, target, assembler, module, gscope);
     auto assembly = cg->generate();
 
     replace_extension(f.name, "s");

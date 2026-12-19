@@ -67,7 +67,7 @@ std::string Codegen::generate()
 
   m_dialect->section(as::Section::Rodata);
   for (size_t i = 0; const auto &str : m_ir.strings) {
-    m_dialect->block(std::format("{}{}", as::str_prefix,int(i)));
+    m_dialect->block(std::format("{}{}", as::str_prefix, int(i)));
     m_dialect->data_bytes(reinterpret_cast<const uint8_t *>(str.c_str()), str.size() + 1);
     nline();
     i++;

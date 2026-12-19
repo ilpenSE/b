@@ -248,6 +248,7 @@ ast::Node *Parser::parse_return()
   ast::Node *ret_val = nullptr;
   if (!expect(TokenType::Semicolon)) {
     ret_val = parse_rvalue();
+    if (!ret_val) return nullptr;
     if (!expect(TokenType::Semicolon)) diag_error("expected ';' in return statement");
   }
   return node(ast::ReturnStmt{ret_val}, saved_loc);
@@ -329,11 +330,44 @@ ast::Node *Parser::parse_binary(int min_prec)
   if (!lhs) return nullptr;
   while (true) {
     TokenType op = m_tok.type;
+    Location  op_loc = m_tok.loc;
     int prec = binop_prec(op);
     if (prec < min_prec) break;
     consume();
     ast::Node *rhs = parse_binary(prec + 1);
-    if (!rhs) return lhs;
+    if (!rhs) return nullptr;
+    if (rhs->is_const() && lhs->is_const()) {
+      auto l = lhs->get_const(), r = rhs->get_const();
+      uint64_t res = 0;
+      switch(op) {
+      case TokenType::Asterisk:    res = l * r; break;
+      case TokenType::Slash: {
+        if (r == 0) {
+          diag_warning({.loc=op_loc}, "division by zero is undefined behavior");
+          goto no_fold;
+        }
+        res = l / r;
+      } break;
+      case TokenType::Mod:         res = l % r; break;
+      case TokenType::Plus:        res = l + r; break;
+      case TokenType::Minus:       res = l - r; break;
+      case TokenType::Shl:         res = l << (r & 63); break;
+      case TokenType::Shr:         res = l >> (r & 63); break;
+      case TokenType::LessThan:    res = l < r; break;
+      case TokenType::LessEq:      res = l <= r; break;
+      case TokenType::GreaterThan: res = l > r; break;
+      case TokenType::GreaterEq:   res = l >= r; break;
+      case TokenType::EqEq:        res = l == r; break;
+      case TokenType::NotEq:       res = l != r; break;
+      case TokenType::Ampersand:   res = l & r; break;
+      case TokenType::Pipe:        res = l | r; break;
+      default: break;
+      }
+
+      defer { delete lhs; delete rhs; };
+      return node(ast::Number{(int64_t)res}, lhs->loc);
+    }
+  no_fold:
     lhs = node(ast::BinOp{op, lhs, rhs}, lhs->loc);
   }
   return lhs;
@@ -344,15 +378,30 @@ ast::Node *Parser::parse_unary()
   switch (m_tok.type) {
   case TokenType::Inc: case TokenType::Dec:
   case TokenType::Minus: case TokenType::Not: {
-    // TODO: constant folding if possible
     Location op_loc = m_tok.loc;
     TokenType op = m_tok.type;
     consume();
     ast::Node *operand = parse_unary();
     if (!operand) return nullptr;
 
+    auto fold = [&]<std::integral T>(T val) -> T {
+      if (op == TokenType::Minus) return -val;
+      if (op == TokenType::Not)   return !val;
+      return 0;
+    };
+
+    auto *n = match<ast::Node *>(operand,
+                                 [&](ast::Number n) { return node(ast::Number{fold(n.value)}, op_loc); },
+                                 [&](ast::Char c)   { return node(ast::Char{fold(c.value)}, op_loc); },
+                                 [&](auto &)        { return nullptr; }
+                                );
+    if (!n) {
+      delete operand;
+      return n;
+    }
+
     if (op == TokenType::Inc || op == TokenType::Dec) {
-      if (!is_lvalue(operand)) {
+      if (!operand->is_lvalue()) {
         diag_error({.loc=op_loc, .len=2}, "lvalue required in pre-{} operator",
                      (op == TokenType::Inc ? "increment" : "decrement"));
       }
@@ -373,7 +422,7 @@ ast::Node *Parser::parse_unary()
     consume();
     ast::Node *operand = parse_unary();
     if (!operand) return nullptr;
-    if (!is_lvalue(operand)) diag_error({.loc=op_loc}, "can only take address of an lvalue");
+    if (!operand->is_lvalue()) diag_error({.loc=op_loc}, "can only take address of an lvalue");
     return node(ast::AddrOf{operand}, op_loc);
   }
   default: break;
@@ -386,26 +435,35 @@ ast::Node *Parser::parse_ternary()
   ast::Node *cond = parse_binary(0);
   if (!cond) return nullptr;
   Location saved_loc = cond->loc;
-  if (!cond || !expect(TokenType::Question)) return cond;
+  if (!expect(TokenType::Question)) return cond;
   ast::Node *then_expr = parse_binary(0);
+  if (!then_expr) return cond;
   if (!expect(TokenType::Colon)) diag_error("expected ':' after ternary expression");
   ast::Node *else_expr = parse_ternary();
+  if (!else_expr) return cond;
+
+  if (cond->is_const()) {
+    uint64_t c = cond->get_const();
+    delete cond;
+    return c ? then_expr : else_expr;
+  }
   return node(ast::Ternary{cond, then_expr, else_expr}, saved_loc);
 }
 
 ast::Node *Parser::parse_assignment()
 {
   ast::Node *target = parse_ternary();
+  if (!target) return nullptr;
   Location op_loc = m_tok.loc;
   TokenType op = m_tok.type;
 
   if (!target || !is_assign_op(m_tok.type)) return target;
   consume();
-  ast::Node *value = parse_assignment(); // Assignments bind right to left
-  if (!is_lvalue(target)) {
+  if (!target->is_lvalue()) {
     diag_error({.loc=op_loc, .len=op_text(op).size()}, "lvalue required as left operand of assignment");
   }
-  if (!value) return target;
+  ast::Node *value = parse_assignment(); // Assignments bind right to left
+  if (!value) return nullptr;
   return node(ast::Assign{op, target, value}, op_loc);
 }
 
@@ -419,7 +477,9 @@ ast::Node *Parser::parse_postfix()
       std::vector<ast::Node *> args;
       if (!expect(TokenType::CParen)) {
         while (true) {
-          args.push_back(parse_rvalue());
+          auto *n = parse_rvalue();
+          if (!n) return nullptr;
+          args.push_back(n);
           if (expect(TokenType::Comma)) continue;
           if (!expect(TokenType::CParen)) diag_error("expected ',' or ')'");
           break;
@@ -428,7 +488,7 @@ ast::Node *Parser::parse_postfix()
       e = node(ast::FunCall{.callee=e, .args=std::move(args)}, e->loc);
     } else if (m_tok.type == TokenType::Inc || m_tok.type == TokenType::Dec) {
       TokenType op = m_tok.type;
-      if (!is_lvalue(e)) {
+      if (!e->is_lvalue()) {
         diag_error({.loc=m_tok.loc, .len=2}, "lvalue required in post-{} operator",
                    (op == TokenType::Inc ? "increment" : "decrement"));
       }

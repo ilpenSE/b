@@ -237,8 +237,14 @@ void Codegen::gen_func_prolog(const ir::Function &fn)
   sf.locals_count = fn.nslots - sf.stack_params_count;
   sf.shadow_space = m_abi->shadow_space;
 
-  // TODO: This is optimization, it should be in -O1
-  m_regmap = allocate_regs<Operand, Reg, Mem>(fn, m_abi, sf, rbp);
+  if (m_cfg.register_alloc) {
+    m_regmap = allocate_regs<Operand, Reg, Mem>(fn, m_abi, sf, rbp);
+  } else {
+    for (size_t i = 0; i < (size_t)fn.next_reg; i++) {
+      m_regmap.push_back(Mem{.base=rbp, .disp=sf.spill_offset(i)});
+    }
+    sf.spill_count = fn.next_reg;
+  }
 
   // Iterate through all ops and find every call that
   // allocates args on stack and we need how max they can be

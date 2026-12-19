@@ -74,10 +74,10 @@ struct Node;
 struct AutoVar;
 
 #define AST_NODES \
-  X(Number, int64_t value;) \
-  X(Char, uint64_t value;) \
-  X(String, std::string value; ) \
-  X(Name, std::string_view name; Location loc; ) \
+  X(Number,     int64_t value;) \
+  X(Char,       uint64_t value;) \
+  X(String,     std::string value; ) \
+  X(Name,       std::string_view name; Location loc; ) \
   X(Block,      std::vector<Node *> stmts; ) \
   X(IfStmt,     Node *cond, *then_body, *else_body /*Nullable*/; ) \
   X(ExtrnDecl,  std::vector<Name> names; ) \
@@ -144,6 +144,45 @@ struct Node : NodeVariant {
   using variant::operator=;
   Location loc;
 
+  constexpr bool is_lvalue() const
+  { return holds_one_of<Name, Deref>(*this); }
+
+  constexpr uint64_t get_const() const
+  {
+    return match<uint64_t>(this,
+          [&](Number n){ return n.value; },
+          [&](Char c)  { return c.value; },
+          [&](auto &)  { return 0; }
+         );
+  }
+
+  constexpr bool is_const() const
+  { return holds_one_of<Number, Char>(*this); }
+
+  constexpr bool is_expr() const
+  {
+    return match(this,
+                 [&](const one_of<
+                   Number,  String,
+                   Char,    Name,
+                   BinOp,   Unary,
+                   Ternary, Assign,
+                   IncDec,  Deref,
+                   AddrOf,  FunCall
+                   > auto &){ return true; },
+                 [&](const auto &){ return false; });
+  }
+
+  constexpr std::string_view to_string() const
+  {
+    return match(this,
+      #define X(StName, ...) [&](StName) { return #StName; },
+      AST_NODES
+      #undef X
+      [&](auto&) {return "<unknown>";}
+    );
+  }
+
   Node() = default;
   DISABLE_COPY(Node)
   DEFAULT_MOVE(Node)
@@ -161,40 +200,12 @@ Node *node(T val, Location loc)
   node->loc = loc;
   return node;
 }
-constexpr std::string_view to_string(const Node *n)
-{
-  std::string_view result;
-  std::visit(overloaded{
-#define X(StName, ...) [&](StName){ result = #StName; },
-AST_NODES
-#undef X
-  }, *n);
-  return result;
-}
-
-constexpr bool is_lvalue(const Node *node)
-{
-  return node && holds_one_of<Name, Deref>(*node);
-}
-
-constexpr bool is_expr(const Node *n)
-{
-  return match(n,
-               [&](const one_of<
-                 Number,  String,
-                 Char,    Name,
-                 BinOp,   Unary,
-                 Ternary, Assign,
-                 IncDec,  Deref,
-                 AddrOf,  FunCall
-                 > auto &){ return true; },
-  [&](const auto &){ return false; });
-}
 } // namespace ast
 
 class Parser {
   Lexer &m_l;
   File &m_tu;
+  const CompilerConfig &m_cfg;
   Token m_tok; // current token / cursor
   Token m_next; // next token / lookahead
   size_t m_pos = 0;
@@ -270,7 +281,7 @@ DIAG_LEVELS
   ast::Node *parse_switch();
   ast::Node *parse_case();
 public:
-  Parser(Lexer &lexer, File &f) : m_l(lexer), m_tu(f) { consume(); consume(); }
+  Parser(Lexer &lexer, File &f, const CompilerConfig &cfg) : m_l(lexer), m_tu(f), m_cfg(cfg) { consume(); consume(); }
 
   ast::Program parse_program();
 };

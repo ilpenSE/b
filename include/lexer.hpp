@@ -87,6 +87,7 @@ struct Token {
 
 class Lexer {
   File &m_tu;
+  const CompilerConfig &m_cfg;
   std::string_view m_buf{};
   size_t m_row = 0, m_col = 0, m_cur = 0;
 
@@ -121,7 +122,7 @@ DIAG_LEVELS
 #undef X
 
 public:
-  Lexer(File &f) : m_tu(f), m_buf(f.content) {}
+  Lexer(File &f, const CompilerConfig &cfg) : m_tu(f), m_cfg(cfg), m_buf(f.content) {}
 
   Token next();
 };

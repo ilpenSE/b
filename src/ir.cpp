@@ -34,7 +34,7 @@ void IR::define_function(const ast::FunDef &fn)
       continue;
     }
     auto &s = fctx.scope.symbols[name];
-    s = ir::sym::Param{.slot=fctx.nslots++};
+    s = ir::sym::Param{.slot=(int)fctx.nslots++};
     s.loc = loc;
   }
   fctx.nparams = fn.params.size();
@@ -70,7 +70,7 @@ void IR::generate_stmt(ir::Function &fn, const ast::Node *stmt)
 {
   if (!stmt) return;
 
-  if (is_expr(stmt)) {
+  if (stmt->is_expr()) {
     expr_operand(fn, stmt);
     return;
   }
@@ -91,10 +91,7 @@ void IR::generate_stmt(ir::Function &fn, const ast::Node *stmt)
     [&](const ast::IfStmt &is)    { generate_ifstmt(fn, is); },
     [&](const ast::CaseLabel &l)  { generate_caselabel(fn, l, stmt->loc); },
     [&](const ast::Label &l)      { generate_label(fn, l, stmt->loc); },
-    [&](auto){
-      eprintln("add statement '{}' in function scope", to_string(stmt));
-      todo();
-    }
+    [&](auto){ unreachable(); }
   );
 }
 
@@ -482,9 +479,17 @@ ir::OperandOpt IR::const_operand(const ir::Scope &scope, const ast::Node *n)
 
 ir::Operand IR::make_str(const std::string &str)
 {
-  // TODO: String interning here (-O1)
-  m_module.strings.push_back(str);
-  return ir::operand::Str{(int)m_module.strings.size() - 1};
+  int i = 0;
+  bool found = false;
+
+  if (m_cfg.merge_strings) {
+    if (auto it = std::ranges::find(m_module.strings, str); it != m_module.strings.end()) {
+      i = it - m_module.strings.begin();
+      found = true;
+    } else m_module.strings.push_back(str);
+  } else m_module.strings.push_back(str);
+
+  return ir::operand::Str{found ? i : (int)m_module.strings.size() - 1};
 }
 
 std::string ir::Module::to_string(size_t indentation) const
