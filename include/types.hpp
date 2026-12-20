@@ -12,7 +12,7 @@
 #include "flag.hpp"
 
 struct CompilerConfig {
-  bool fold_consts, merge_strings, register_alloc;
+  bool fold_consts, merge_strings, register_alloc, dce;
 
   template <size_t N>
   static CompilerConfig make(const flag::Parser<N> &p) {
