@@ -43,7 +43,6 @@ ast::VarDef Parser::parse_global(std::string_view name, Location loc)
     if (m_tok.type == TokenType::Number) {
       ast::Node *n = parse_primary();
       def.size = std::get<ast::Number>(*n).value;
-      delete n;
     }
     if (!expect(TokenType::CBracket)) {
       diag_error("expected numerical constant or ']'");
@@ -143,7 +142,6 @@ ast::Node *Parser::parse_autodecl()
     if (m_tok.type == TokenType::Number) {
       auto *n = parse_atom();
       var.size = std::get<ast::Number>(*n).value;
-      delete n;
     } else if (m_tok.type != TokenType::Semicolon && m_tok.type != TokenType::Comma) {
       // something like auto a "hello"; legal according to BNF
       // but it's meaningless in context of B
@@ -328,6 +326,7 @@ ast::Node *Parser::parse_binary(int min_prec)
 {
   ast::Node *lhs = parse_unary();
   if (!lhs) return nullptr;
+
   while (true) {
     TokenType op = m_tok.type;
     Location  op_loc = m_tok.loc;
@@ -336,15 +335,16 @@ ast::Node *Parser::parse_binary(int min_prec)
     consume();
     ast::Node *rhs = parse_binary(prec + 1);
     if (!rhs) return nullptr;
+
     if (rhs->is_const() && lhs->is_const()) {
       auto l = lhs->get_const(), r = rhs->get_const();
       uint64_t res = 0;
-      switch(op) {
+      switch (op) {
       case TokenType::Asterisk:    res = l * r; break;
       case TokenType::Slash: {
         if (r == 0) {
           diag_warning({.loc=op_loc}, "division by zero is undefined behavior");
-          goto no_fold;
+          goto no_fold; // don't fold, give it to runtime to crash
         }
         res = l / r;
       } break;
@@ -364,7 +364,6 @@ ast::Node *Parser::parse_binary(int min_prec)
       default: break;
       }
 
-      defer { delete lhs; delete rhs; };
       return node(ast::Number{(int64_t)res}, lhs->loc);
     }
   no_fold:
@@ -390,14 +389,13 @@ ast::Node *Parser::parse_unary()
       return 0;
     };
 
-    auto *n = match<ast::Node *>(operand,
-                                 [&](ast::Number n) { return node(ast::Number{fold(n.value)}, op_loc); },
-                                 [&](ast::Char c)   { return node(ast::Char{fold(c.value)}, op_loc); },
-                                 [&](auto &)        { return nullptr; }
-                                );
-    if (!n) {
-      delete operand;
-      return n;
+    if (op == TokenType::Minus || op == TokenType::Not) {
+      auto *folded = match<ast::Node *>(operand,
+                                        [&](ast::Number n) { return node(ast::Number{fold(n.value)}, op_loc); },
+                                        [&](ast::Char c)   { return node(ast::Char{fold(c.value)}, op_loc); },
+                                        [&](auto &)        { return nullptr; }
+                                       );
+      if (folded) return folded;
     }
 
     if (op == TokenType::Inc || op == TokenType::Dec) {
@@ -440,11 +438,10 @@ ast::Node *Parser::parse_ternary()
   if (!then_expr) return cond;
   if (!expect(TokenType::Colon)) diag_error("expected ':' after ternary expression");
   ast::Node *else_expr = parse_ternary();
-  if (!else_expr) return cond;
+  if (!else_expr) return nullptr;
 
   if (cond->is_const()) {
     uint64_t c = cond->get_const();
-    delete cond;
     return c ? then_expr : else_expr;
   }
   return node(ast::Ternary{cond, then_expr, else_expr}, saved_loc);
@@ -457,7 +454,7 @@ ast::Node *Parser::parse_assignment()
   Location op_loc = m_tok.loc;
   TokenType op = m_tok.type;
 
-  if (!target || !is_assign_op(m_tok.type)) return target;
+  if (!is_assign_op(m_tok.type)) return target;
   consume();
   if (!target->is_lvalue()) {
     diag_error({.loc=op_loc, .len=op_text(op).size()}, "lvalue required as left operand of assignment");
@@ -583,47 +580,3 @@ KEYWORDS
   auto it = table.find(s);
   return it == table.end() ? Keyword::None : it->second;
 }
-
-namespace ast {
-Program::~Program()
-{
-  for (const auto &[_, fn] : functions) delete fn.body;
-
-  for (const auto &[_, v] : globals) for (Node *n : v.values) delete n;
-}
-
-Node::~Node()
-{
-  match(this,
-    [&](const IfStmt     &s) {
-      delete s.cond;
-      delete s.then_body;
-      delete s.else_body;
-    },
-    [&](const ReturnStmt &s) { delete s.ret_val; },
-    [&](const Block    &s) { for (const Node *n : s.stmts) delete n; },
-    [&](const FunCall    &s) {
-      delete s.callee;
-      for (const Node *n : s.args) delete n;
-    },
-    [&](const BinOp      &s) { delete s.lhs; delete s.rhs; },
-    [&](const Unary      &s) { delete s.operand; },
-    [&](const Assign     &s) { delete s.target; delete s.value; },
-    [&](const Deref      &s) { delete s.operand; },
-    [&](const AddrOf     &s) { delete s.operand; },
-    [&](const IncDec     &s) { delete s.value; },
-    [&](const Ternary    &s) {
-      delete s.cond;
-      delete s.then_expr;
-      delete s.else_expr;
-    },
-    [&](const WhileStmt  &s) { delete s.body; delete s.cond; },
-    [&](const GotoStmt &s) { delete s.label; },
-    [&](const Label      &s) { delete s.body; },
-    [&](const SwitchStmt &s) { delete s.body; delete s.cond; },
-    [&](const CaseLabel  &s) { delete s.body; delete s.value; },
-    [&](const auto&) {}
-  );
-}
-
-} // namespace ast

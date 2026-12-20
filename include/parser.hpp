@@ -7,7 +7,7 @@
 #include <variant>
 #include <cstdint>
 #include "types.hpp"
-#include <set>
+#include <memory>
 
 #define KEYWORDS \
   X(None, "none") \
@@ -129,7 +129,7 @@ struct Program {
   Program() = default;
   DISABLE_COPY(Program)
   DEFAULT_MOVE(Program)
-  ~Program();
+  ~Program() = default;
 };
 
 using NodeVariant = variant_tail<
@@ -186,20 +186,12 @@ struct Node : NodeVariant {
   Node() = default;
   DISABLE_COPY(Node)
   DEFAULT_MOVE(Node)
-  ~Node();
+  ~Node() = default;
 };
 
 template <typename T>
 concept NodeType = is_alternative_of<T, NodeVariant>::value;
 
-template <NodeType T>
-Node *node(T val, Location loc)
-{
-  auto *node = new Node;
-  *node = std::move(val);
-  node->loc = loc;
-  return node;
-}
 } // namespace ast
 
 class Parser {
@@ -209,6 +201,18 @@ class Parser {
   Token m_tok; // current token / cursor
   Token m_next; // next token / lookahead
   size_t m_pos = 0;
+
+  // We use arena to barf our garbage out
+  // Arena is deleted when Parser goes out-of-scope in main loop
+  std::vector<std::unique_ptr<ast::Node>> m_arena{};
+  template <ast::NodeType T>
+  ast::Node *node(T val, Location loc)
+  {
+    auto &p = m_arena.emplace_back(std::make_unique<ast::Node>());
+    *p = std::move(val);
+    p->loc = loc;
+    return p.get();
+  }
 
   template <typename... Args>
   void diag(DiagLevel level, std::format_string<Args...> fmt, Args &&...args)
@@ -284,4 +288,8 @@ public:
   Parser(Lexer &lexer, File &f, const CompilerConfig &cfg) : m_l(lexer), m_tu(f), m_cfg(cfg) { consume(); consume(); }
 
   ast::Program parse_program();
+
+  ~Parser() = default;
+  DISABLE_COPY(Parser);
+  DISABLE_MOVE(Parser);
 };

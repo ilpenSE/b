@@ -18,19 +18,20 @@ void dump_ast(const ast::Program &program, std::string &out, int depth = 0);
 void dumper(const ast::Node *n, std::string &out, int depth);
 
 constexpr flag::Table tbl{{
-  {.name="--output",       .desc="Set output file",            .alias="-o", .kind=flag::Kind::Str},
-  {.name="--target",       .desc="Specify target compiled to", .alias="-t", .kind=flag::Kind::Str},
-  {.name="--list-targets", .desc="List compilation targets",   .alias="--targets", },
-  {.name="--dump-ast",     .desc="Dumps AST of each file"},
-  {.name="--emit-ir",      .desc="Emit intermediate representation of compiled source code"},
-  {.name="-S",             .desc="Emit assembly of compiled source code"},
-  {.name="-O0",            .desc="Don't optimize"},
-  {.name="-O1",            .desc="Optimize at level 1"},
-  {.name="--debug",        .desc="Shows commands and their outputs"},
-  {.name="fold-consts",    .desc="constant folding (not implemented yet)",         .kind=flag::Kind::Directive},
-  {.name="register-alloc", .desc="register allocation",      .kind=flag::Kind::Directive},
-  {.name="merge-strings",  .desc="string merging/interning", .kind=flag::Kind::Directive},
-  {.name="--help",         .desc="Print this help message",  .alias="-h"},
+  {.name="--output",        .desc="Set output file",            .alias="-o", .kind=flag::Kind::Str},
+  {.name="--target",        .desc="Specify target compiled to", .alias="-t", .kind=flag::Kind::Str},
+  {.name="--list-targets",  .desc="List compilation targets",   .alias="--targets", },
+  {.name="--dump-ast",      .desc="Dumps AST of each file"},
+  {.name="--emit-ir",       .desc="Emit intermediate representation of compiled source code"},
+  {.name="-S",              .desc="Emit assembly of compiled source code"},
+  {.name="-O0",             .desc="Don't optimize"},
+  {.name="-O1",             .desc="Optimize at level 1"},
+  {.name="--debug",         .desc="Shows commands and their outputs"},
+  {.name="fold-consts",     .desc="constant folding (not implemented yet)",         .kind=flag::Kind::Directive},
+  {.name="register-alloc",  .desc="register allocation",      .kind=flag::Kind::Directive},
+  {.name="merge-strings",   .desc="string merging/interning", .kind=flag::Kind::Directive},
+  {.name="elide-dead-code", .desc="dead code elimination",    .kind=flag::Kind::Directive},
+  {.name="--help",          .desc="Print this help message",  .alias="-h"},
 }};
 
 constexpr auto targets = std::to_array<std::string_view>({

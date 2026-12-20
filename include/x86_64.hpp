@@ -11,6 +11,10 @@ private:
   const ABI *m_abi;
   std::vector<Operand> m_regmap; // maps IR register idx -> Reg/Mem
   StackFrame sf{};
+  std::vector<codegen::Interval> m_iv;
+
+  bool is_unused(ir::operand::Reg r) const
+  { return m_iv[r.idx].last == m_iv[r.idx].def; }
 
   // They use scratch if needed
   void mov(const Operand &dst, const Operand &src)
@@ -45,6 +49,8 @@ private:
     if (auto it = std::get_if<ir::operand::Ptr>(&p); it) {
       RegOrMem loc = map_reg(it->reg);
       if (auto r = std::get_if<Reg>(&loc)) return Mem{.base=*r};
+
+      emit(Instr::Mov, m_abi->scratch2, loc);
       return Mem{.base=m_abi->scratch2};
     }
     return make_operand(p.to_operand());

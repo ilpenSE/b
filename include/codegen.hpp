@@ -40,21 +40,26 @@ protected:
   virtual void gen_func_epilog() = 0;
   virtual void emit_op(const ir::Function &fn, as::Label label, const ir::Op &op) = 0;
 
+//   bool is_unused(const ir::operand::Reg &r) const
+//   { return m_iv[r.idx].last == m_iv[r.idx].def; }
+
   std::vector<codegen::Interval> compute_intervals(const ir::Function &fn);
 
   template <class OperandT, class RegT, class MemT>
-  auto allocate_regs(const ir::Function &fn, const codegen::ABI<RegT> *abi, codegen::StackFrame<RegT> &sf, RegT rbp)
+  auto allocate_regs(const ir::Function &fn, const codegen::ABI<RegT> *abi, codegen::StackFrame<RegT> &sf,
+                     RegT rbp, const std::vector<codegen::Interval> &iv, bool reg_alloc = true)
   {
-    auto iv = compute_intervals(fn);
     std::vector<OperandT> loc(fn.next_reg);
 
     std::vector<RegT> free_caller = abi->allocatable_caller();
     std::vector<RegT> free_callee(abi->callee_saved.begin(), abi->callee_saved.end());
-    std::vector<int> active;
-    std::vector<int> spills;
+    if (!reg_alloc) { free_caller.clear(); free_callee.clear(); }
 
-    // Test case for spills
-    if (std::getenv("B_NO_REGS")) { free_caller.clear(); free_callee.clear(); }
+    // Index is IR register index
+    std::vector<int> active;
+    std::vector<int> free_slots;
+    std::vector<int> slot_of(fn.next_reg, - 1); // spilled if [reg] >= 0
+    int nspills = 0, dead_slot = -1;
 
     std::vector<int> order(fn.next_reg); // reg index -> def count
     std::iota(order.begin(), order.end(), 0);
@@ -65,11 +70,23 @@ protected:
 
       std::erase_if(active, [&](int a){
         if (iv[a].last >= iv[v].def) return false;
-        auto r = std::get<RegT>(loc[a]);
-        (abi->is_callee_saved(r) ? free_callee : free_caller).push_back(r);
+        if (slot_of[a] >= 0) free_slots.push_back(slot_of[a]);
+        else {
+          auto r = std::get<RegT>(loc[a]);
+          (abi->is_callee_saved(r) ? free_callee : free_caller).push_back(r);
+        }
         return true;
       });
 
+      // Registers that set but never read can go a dead slot
+      // or don't waste slot space
+      if (iv[v].last == iv[v].def) {
+        if (dead_slot < 0) dead_slot = nspills++;
+        slot_of[v] = dead_slot;
+        continue;
+      }
+
+      // Makes sense only if register alloc is enabled
       std::optional<RegT> r = std::nullopt;
       if (!iv[v].crosses_call && !free_caller.empty()) {
         r = free_caller.back(); free_caller.pop_back();
@@ -81,16 +98,18 @@ protected:
         loc[v] = *r;
         if (abi->is_callee_saved(*r) && std::ranges::find(sf.saved_regs, *r) == sf.saved_regs.end())
           sf.saved_regs.push_back(*r);
-        active.push_back(v);
+      } else if (!free_slots.empty()) {
+        slot_of[v] = free_slots.back(); free_slots.pop_back();
       } else {
-        spills.push_back(v);
+        slot_of[v] = nspills++;
       }
+      active.push_back(v);
     }
 
-    for (size_t i = 0; i < spills.size(); i++) {
-      loc[spills[i]] = MemT{.base=rbp, .disp = sf.spill_offset(i)};
+    sf.spill_count = nspills;
+    for (int v = 0; v < fn.next_reg; v++) {
+      if (slot_of[v] >= 0) loc[v] = MemT{.base=rbp, .disp=sf.spill_offset(slot_of[v])};
     }
-    sf.spill_count = spills.size();
 
     return loc;
   }

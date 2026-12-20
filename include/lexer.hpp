@@ -125,4 +125,6 @@ public:
   Lexer(File &f, const CompilerConfig &cfg) : m_tu(f), m_cfg(cfg), m_buf(f.content) {}
 
   Token next();
+  DISABLE_COPY(Lexer);
+  DISABLE_MOVE(Lexer);
 };

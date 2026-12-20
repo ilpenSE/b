@@ -84,11 +84,14 @@ void format_append(std::string &out, std::format_string<Args...> fmt, Args &&...
 extern bool call_cmd(const char *program, const std::vector<std::string> &args, bool debug = false, bool silent = false);
 
 // Simple wrappers for disabling copy and let compiler to generate move semantics
-// So you don't have to type the class/struct name for 4 TIMES IN ORDER TO DISABLE
-// FUCKING COPY OR DEFAULTING MOVE SEMANTIC
+// So you don't have to type the class/struct name for 4 times
 #define DISABLE_COPY(Type) \
   Type(const Type &) = delete; \
   Type &operator=(const Type &) = delete;
+
+#define DISABLE_MOVE(Type) \
+  Type(Type &&) noexcept = delete; \
+  Type &operator=(Type &&) noexcept = delete;
 
 #define DEFAULT_MOVE(Type) \
   Type(Type &&) noexcept = default; \

@@ -7,8 +7,14 @@ void Codegen::emit_op(const ir::Function &fn, as::Label label, const ir::Op &op)
   (void)fn; (void)label;
   match(op,
         [&](const ir::None   &v) {},
-        [&](const ir::Load   &v) { load(map_reg(v.dst), make_operand(v.src)); },
-        [&](const ir::Store  &v) { load(make_operand(v.dst), make_operand(v.src)); },
+        [&](const ir::Load   &v) {
+          if (is_unused(v.dst)) return;
+          load(map_reg(v.dst), make_operand(v.src));
+        },
+        [&](const ir::Store  &v) {
+          auto dst = make_operand(v.dst);
+          load(dst, make_operand(v.src));
+        },
         [&](const ir::Ret    &v) {
           load_to_reg(m_abi->ret, make_operand(v.value));
           emit(Instr::Jmp, codegen::epilog_lbl);
@@ -20,19 +26,26 @@ void Codegen::emit_op(const ir::Function &fn, as::Label label, const ir::Op &op)
         [&](const ir::Br     &v) { todo("Br"); },
         [&](const ir::Call   &v) {
           auto nregs = m_abi->int_args.size();
+          // Stack args
           for (size_t i = nregs; i < v.args.size(); i++) {
             load_to_mem({.base=rsp, .disp=int32_t(m_abi->shadow_space + 8 * (i - nregs))}, make_operand(v.args[i]));
           }
 
+          // Int args
           for (size_t i = 0; i < std::min(nregs, v.args.size()); i++) {
             load_to_reg(m_abi->int_args[i], make_operand(v.args[i]));
           }
 
+          // Zero al to state that we're not gonna use xmm registers
+          // to pass args to variadic function
+          // We don't know if it's variadic or not, so zero it anyway
+          emit(Instr::Xor, Reg("eax"), Reg("eax"));
           emit(Instr::Call, v.callee.name);
-          // TODO: Make this more efficient by modifying register allocator (-O1)
-          load(map_reg(v.retval), m_abi->ret);
+          if (!is_unused(v.retval)) load(map_reg(v.retval), m_abi->ret);
         },
         [&](const ir::Binary &v) {
+          if (is_unused(v.dst)) return;
+
           switch (v.type) {
           case ir::BinOp::Add: case ir::BinOp::Sub:
           case ir::BinOp::And: case ir::BinOp::Or:
@@ -49,10 +62,12 @@ void Codegen::emit_op(const ir::Function &fn, as::Label label, const ir::Op &op)
           case ir::BinOp::Eq: case ir::BinOp::NotEq:
             cmp(v.type, v);
             break;
-          default: todo();
+          default: unreachable();
           }
         },
-        [&](const ir::Unary  &v) {
+        [&](const ir::Unary &v) {
+          if (is_unused(v.dst)) return;
+
           auto dst = map_reg(v.dst);
           load(dst, make_operand(v.value));
 
@@ -146,15 +161,16 @@ void Codegen::idiv(const Reg &idiv_res, const ir::Binary &b)
 void Codegen::imul(const ir::Binary &b)
 {
   auto dst = map_reg(b.dst);
-  load(dst, make_operand(b.lhs));
+  auto lhs = make_operand(b.lhs);
 
   // imul's destination operand HAVE TO be register for some reason
-  Reg eff_reg; bool use_sc = false;
+  Reg eff_reg;
   if (auto r = std::get_if<Reg>(&dst); r) eff_reg = *r;
-  else { eff_reg = m_abi->scratch2; use_sc = true; }
+  else eff_reg = m_abi->scratch2;
 
+  load(eff_reg, lhs);
   emit(Instr::Imul, eff_reg, make_operand(b.rhs));
-  if (use_sc) load(dst, m_abi->scratch2);
+  load(dst, eff_reg);
 }
 
 void Codegen::arith(ir::BinOp op, const ir::Binary &b)
@@ -186,8 +202,8 @@ bool Codegen::scratch(const Reg &sc_reg, Instr instr, const Operand &dst, const 
   use_sc &= src.is_mem() || !fits_i32(imm);
 
   if (use_sc) {
-    emit(Instr::Mov, sc_reg, dst);
-    emit(instr, sc_reg, src);
+    emit(Instr::Mov, sc_reg, src);
+    emit(instr, dst, sc_reg);
   } else emit(instr, dst, src);
 
   return use_sc;
@@ -204,24 +220,19 @@ void Codegen::lea(const Operand &dst, const Operand &src)
 void Codegen::load_to_mem(const Mem &mem, const Operand &src)
 {
   match(src,
-        [&](Reg) { emit(Instr::Mov, mem, src); },
-        [&](one_of<Mem, as::GlbSym, as::StrSym>auto const&) {
-          mov(mem, src);
-        },
-        [&](one_of<as::GlbAddr, as::StrAddr>auto const& a){
-          lea(mem, a);
-        },
-        [&](as::Imm i) { // TODO: Case for big imms (>32 bits)
-          mov(mem, src);
-        },
-        [&](auto&) { unreachable(); }
+        [&](Reg)                                            { emit(Instr::Mov, mem, src); },
+        [&](one_of<Mem, as::GlbSym, as::StrSym>auto const&) { mov(mem, src); },
+        [&](one_of<as::GlbAddr, as::StrAddr>auto const& a)  { lea(mem, a); },
+        [&](as::Imm i)                                      { mov(mem, src); },
+        [&](auto&)                                          { unreachable(); }
        );
 }
 
 void Codegen::load_to_reg(const Reg &reg, const Operand &src)
 {
   match(src,
-    [&](one_of<as::Imm, Reg> auto &)                   { emit(Instr::Mov, reg, src); },
+    [&](as::Imm imm)                                   { emit(Instr::Mov, reg, imm); },
+    [&](Reg r)                                         { if (reg != r) emit(Instr::Mov, reg, r); },
     [&](one_of<as::StrAddr, as::GlbAddr>auto const &)  { emit(Instr::Lea, reg, src); },
     [&](one_of<as::StrSym, as::GlbSym>auto const&)     { emit(Instr::Mov, reg, src); },
     [&](const Mem &m)                                  { emit(Instr::Mov, reg, src); },
@@ -237,14 +248,8 @@ void Codegen::gen_func_prolog(const ir::Function &fn)
   sf.locals_count = fn.nslots - sf.stack_params_count;
   sf.shadow_space = m_abi->shadow_space;
 
-  if (m_cfg.register_alloc) {
-    m_regmap = allocate_regs<Operand, Reg, Mem>(fn, m_abi, sf, rbp);
-  } else {
-    for (size_t i = 0; i < (size_t)fn.next_reg; i++) {
-      m_regmap.push_back(Mem{.base=rbp, .disp=sf.spill_offset(i)});
-    }
-    sf.spill_count = fn.next_reg;
-  }
+  m_iv = compute_intervals(fn);
+  m_regmap = allocate_regs<Operand, Reg, Mem>(fn, m_abi, sf, rbp, m_iv, m_cfg.register_alloc);
 
   // Iterate through all ops and find every call that
   // allocates args on stack and we need how max they can be

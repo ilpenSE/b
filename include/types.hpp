@@ -20,6 +20,7 @@ struct CompilerConfig {
       .fold_consts    = p.has("fold-consts"),
       .merge_strings  = p.has("merge-strings"),
       .register_alloc = p.has("register-alloc"),
+      .dce            = p.has("elide-dead-code"),
     };
   }
 };
