@@ -1,0 +1,1 @@
+autocmd BufRead,BufNewFile *.b set filetype=blang
