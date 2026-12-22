@@ -25,6 +25,7 @@ constexpr flag::Table tbl{{
   {.name="--dump-ast",      .desc="Dumps AST of each file"},
   {.name="--emit-ir",       .desc="Emit intermediate representation of compiled source code"},
   {.name="-S",              .desc="Emit assembly of compiled source code"},
+  {.name="-c",              .desc="Do not link, only generate object files"},
   {.name="-O0",             .desc="Don't optimize"},
   {.name="-O1",             .desc="Optimize at level 1"},
   {.name="--debug",         .desc="Shows commands and their outputs"},
@@ -128,8 +129,11 @@ const char *os_obj_ext(Os os)
   return nullptr;
 }
 
+namespace fs = std::filesystem;
+
 int main(int argc, char **argv)
 {
+  std::error_code ec;
   const char *program_name = *argv;
   std::vector<File> input_files;
 
@@ -182,8 +186,15 @@ int main(int argc, char **argv)
 
   // Main loop of each file
   int ret = 0;
+  bool dump_as = p.has("-S");
+  bool only_compile = p.has("-c");
   bool link = true;
   std::vector<std::string> objs{};
+  defer {
+    if (!only_compile)
+      for (const auto &o : objs) fs::remove(o, ec);
+  };
+
   for (File &f : input_files) {
     defer {
       if (f.nwrn != 0) eprintln("total warnings: {}", f.nwrn);
@@ -231,7 +242,7 @@ int main(int argc, char **argv)
       panic("could not write entire file: {}", f.name);
     }
 
-    if (p.has("-S")) { link = false; continue; }
+    if (dump_as) continue;
 
     bool con = false;
     switch (assembler) {
@@ -240,6 +251,7 @@ int main(int argc, char **argv)
     } break;
     case Assembler::Count: case Assembler::None: break;
     }
+    fs::remove(f.name, ec);
     if (con) continue;
 
     replace_extension(f.name, os_obj_ext(target.os));
@@ -249,7 +261,7 @@ int main(int argc, char **argv)
   if (ret != 0) return ret;
 
   // Linking
-  if (link) {
+  if (!dump_as && !only_compile && link) {
     std::vector<std::string> link_cmd{};
     auto output_file = p.get("--output", default_output(target.os));
     auto [bin, info, flavor] = linker::find(target.os, target.arch);
@@ -277,8 +289,6 @@ int main(int argc, char **argv)
     linker::output(flavor, output_file, link_cmd);
     if (!invoke_linker(bin, link_cmd, debug)) return 1;
   }
-
-  // TODO: Remove garbage (.s and .o)
 
   return ret;
 }
