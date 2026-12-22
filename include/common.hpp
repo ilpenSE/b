@@ -81,7 +81,13 @@ void format_append(std::string &out, std::format_string<Args...> fmt, Args &&...
   std::format_to(std::back_inserter(out), fmt, std::forward<Args>(args)...);
 }
 
-extern bool call_cmd(const char *program, const std::vector<std::string> &args, bool debug = false, bool silent = false);
+extern bool call_cmd(bool linker, const char *program, const std::vector<std::string> &args, bool debug = false, bool silent = false);
+
+inline bool invoke_linker(const char *program, const std::vector<std::string> &args, bool debug = false, bool silent = false)
+{ return call_cmd(true, program, args, debug, silent); }
+
+inline bool invoke_backend(const char *program, const std::vector<std::string> &args, bool debug = false, bool silent = false)
+{ return call_cmd(false, program, args, debug, silent); }
 
 // Simple wrappers for disabling copy and let compiler to generate move semantics
 // So you don't have to type the class/struct name for 4 times
@@ -174,6 +180,13 @@ inline void log_err(std::format_string<Args...> fmt, Args &&... args)
   eprintln(fmt, std::forward<Args>(args)...);
 }
 
+template <typename... Args>
+inline void log_fatal(std::format_string<Args...> fmt, Args &&... args)
+{
+  eprint(BASH_RED "FATAL: " BASH_RESET);
+  eprintln(fmt, std::forward<Args>(args)...);
+}
+
 // Todo, panic and unreachable functions with horrible syntax of Slop++
 struct Never {
   template<class T> operator T() const { std::abort(); }
@@ -201,8 +214,7 @@ template <typename... Args>
 [[noreturn]]
 inline Never panic(std::format_string<Args...> fmt, Args &&...args)
 {
-  eprint(BASH_RED "fatal" BASH_RESET ": ");
-  eprintln(fmt, std::forward<Args>(args)...);
+  log_fatal(fmt, std::forward<Args>(args)...);
   eprintln("compilation terminated.");
   std::exit(1);
 }

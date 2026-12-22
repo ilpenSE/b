@@ -11,6 +11,30 @@
 #include <unordered_map>
 #include "flag.hpp"
 
+#if defined(__x86_64__) || defined(_M_X64)
+#define HOST_ARCH Arch::X86_64
+
+#ifdef __linux__
+  #define DEFAULT_TARGET "x86_64-fasm-linux"
+  #define HOST_LINKER "ld"
+  #define HOST_OS Os::Linux
+#elif defined(_WIN32)
+  #define DEFAULT_TARGET "x86_64-fasm-windows"
+  #define HOST_LINKER "link.exe"
+  #define HOST_OS Os::Windows
+#elif defined(__APPLE__) && defined(__MACH__)
+  #error "MacOS not supported"
+#else
+  #error "Unsupported platform"
+#endif // __linux__
+
+#elif defined(__aarch64__) || defined(_M_ARM64)
+  #define HOST_ARCH Arch::AARCH64
+  #error "ARM64 not supported"
+#else
+  #error "Architecture not supported"
+#endif
+
 struct CompilerConfig {
   bool fold_consts, merge_strings, register_alloc, dce;
 
@@ -53,6 +77,18 @@ ARCHS
   return Arch::None;
 }
 
+constexpr std::string_view to_string(Arch arch)
+{
+  switch (arch) {
+#define X(E, S) case Arch::E: return S;
+ARCHS
+#undef X
+  default: return "<unknown>";
+  }
+}
+
+SPECIALIZE_SV_FORMATTER_FOR(Arch);
+
 enum class Assembler {
   None,
 #define X(E, _) E,
@@ -77,6 +113,17 @@ OSES
   Count,
 };
 
+constexpr std::string_view default_output(Os os)
+{
+  switch (os) {
+  case Os::Windows: return "a.exe";
+  case Os::Linux:   return "a.out";
+  case Os::Darwin:  todo();
+  default: break;
+  }
+  return "<unknown>";
+}
+
 constexpr Os to_os(std::string_view str)
 {
 #define X(E, S) if (str == S) return Os::E;
@@ -84,6 +131,18 @@ OSES
 #undef X
   return Os::None;
 }
+
+constexpr std::string_view to_string(Os os)
+{
+  switch (os) {
+#define X(E, S) case Os::E: return S;
+OSES
+#undef X
+  default: return "<unknown>";
+  }
+}
+
+SPECIALIZE_SV_FORMATTER_FOR(Os);
 
 struct Target {
   std::string_view name;

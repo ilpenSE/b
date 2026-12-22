@@ -187,7 +187,7 @@ void Fasm::data_bytes(const uint8_t *bytes, size_t count)
 }
 
 void Fasm::footer()
-{ if (os == Os::Linux) emitln("\nsection '.note.GNU-stack'"); }
+{ }
 
 void Fasm::global(std::string_view sym)
 { emitln("public {}", sym); }

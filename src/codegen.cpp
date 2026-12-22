@@ -20,7 +20,7 @@ std::string Codegen::generate()
 
   for (auto e : externs) m_dialect->extrn(e);
 
-  m_dialect->section(as::Section::Code);
+  if (m_ir.functions.size() > 0) m_dialect->section(as::Section::Code);
   for (const auto &[name, fn] : m_ir.functions) {
     nline();
     m_dialect->global(name);
@@ -47,7 +47,7 @@ std::string Codegen::generate()
 
   std::unordered_map<std::string_view, ir::GlobalData> zero_globals;
 
-  m_dialect->section(as::Section::Data);
+  if (m_ir.globals.size() > 0) m_dialect->section(as::Section::Data);
   for (const auto &[name, gd] : m_ir.globals) {
     if (gd.inits.size() == 0) {
       zero_globals[name] = std::move(gd);
@@ -58,14 +58,14 @@ std::string Codegen::generate()
     nline();
   }
 
-  m_dialect->section(as::Section::Bss);
+  if (zero_globals.size() > 0) m_dialect->section(as::Section::Bss);
   for (const auto &[name, gd] : zero_globals) {
     m_dialect->block(std::format("{}{}", as::glob_prefix, name));
     m_dialect->reserve(as::Width::B64, gd.words);
     nline();
   }
 
-  m_dialect->section(as::Section::Rodata);
+  if (m_ir.strings.size() > 0) m_dialect->section(as::Section::Rodata);
   for (size_t i = 0; const auto &str : m_ir.strings) {
     m_dialect->block(std::format("{}{}", as::str_prefix, int(i)));
     m_dialect->data_bytes(reinterpret_cast<const uint8_t *>(str.c_str()), str.size() + 1);

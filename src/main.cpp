@@ -5,6 +5,7 @@
 #include "ir.hpp"
 #include "codegen.hpp"
 #include "x86_64.hpp"
+#include "linker.hpp"
 
 #include <string_view>
 #include <vector>
@@ -36,6 +37,8 @@ constexpr flag::Table tbl{{
 
 constexpr auto targets = std::to_array<std::string_view>({
   "x86_64-fasm-linux", "x86_64-fasm-windows",
+  // Add x86_64-masm-windows because ml64.exe (MASM assembler) bundled with MSVC devkit
+  // and add GAS for linux
 });
 
 consteval std::pair<Target, Assembler> parse_target(std::string_view str)
@@ -95,24 +98,6 @@ std::unique_ptr<Codegen> make_codegen(const CompilerConfig &cfg, const Target &t
   return nullptr;
 }
 
-#ifdef __x86_64__
-
-#ifdef __linux__
-  #define DEFAULT_TARGET "x86_64-fasm-linux"
-#elif defined(_WIN32)
-  #define DEFAULT_TARGET "x86_64-fasm-windows"
-#elif defined(__APPLE__) && defined(__MACH__)
-  #error "MacOS not supported"
-#else
-  #error "Unsupported platform"
-#endif // __linux__
-
-#elif defined(__aarch64__) || defined(_M_ARM64)
-  #error "ARM64 not supported"
-#else
-  #error "Architecture not supported"
-#endif
-
 void list_targets(FILE *f = stdout)
 {
   println(f, "Targets:");
@@ -137,17 +122,6 @@ const char *os_obj_ext(Os os)
   switch (os) {
   case Os::Linux:   return "o"; break;
   case Os::Windows: return "obj"; break;
-  case Os::Darwin:  todo();
-  case Os::Count: case Os::None: unreachable();
-  }
-  return nullptr;
-}
-
-const char *os_compiler(Os os)
-{
-  switch (os) {
-  case Os::Linux:   return "gcc"; break;
-  case Os::Windows: return "x86_64-w64-mingw32-gcc"; break;
   case Os::Darwin:  todo();
   case Os::Count: case Os::None: unreachable();
   }
@@ -209,7 +183,7 @@ int main(int argc, char **argv)
   // Main loop of each file
   int ret = 0;
   bool link = true;
-  std::vector<std::string> link_cmd{};
+  std::vector<std::string> objs{};
   for (File &f : input_files) {
     defer {
       if (f.nwrn != 0) eprintln("total warnings: {}", f.nwrn);
@@ -262,25 +236,49 @@ int main(int argc, char **argv)
     bool con = false;
     switch (assembler) {
     case Assembler::Fasm: {
-      if (!call_cmd("fasm", {f.name}, debug, !debug)) { ret = 1; con = true; }
+      if (!invoke_backend("fasm", {f.name}, debug, !debug)) { ret = 1; con = true; }
     } break;
     case Assembler::Count: case Assembler::None: break;
     }
     if (con) continue;
 
     replace_extension(f.name, os_obj_ext(target.os));
-    link_cmd.push_back(std::move(f.name));
+    objs.push_back(std::move(f.name));
   }
 
   if (ret != 0) return ret;
 
   // Linking
   if (link) {
-    auto output_file = p.get("--output", "a.out");
-    link_cmd.push_back("-o");
-    link_cmd.push_back(std::string(output_file));
-    if (!call_cmd(os_compiler(target.os), link_cmd, debug)) return 1;
+    std::vector<std::string> link_cmd{};
+    auto output_file = p.get("--output", default_output(target.os));
+    auto [bin, info, flavor] = linker::find(target.os, target.arch);
+
+    switch (flavor) {
+    case linker::Flavor::Gnu: {
+      auto [dir, tried_ones] = linker::find_crt_dir(target.os, target.arch);
+      if (!dir) {
+        log_fatal("CRT / libc not found!\nTried:");
+        for (const auto &t : tried_ones) {
+          log_fatal("{}", t.string());
+        }
+        panic();
+      }
+      linker::gnu_args(*dir, info, objs, link_cmd);
+    } break;
+    case linker::Flavor::Msvc: {
+      linker::msvc_args(info, objs, link_cmd);
+    } break;
+    case linker::Flavor::MinGW: {
+      link_cmd.insert(link_cmd.end(), objs.begin(), objs.end());
+    } break;
+    }
+
+    linker::output(flavor, output_file, link_cmd);
+    if (!invoke_linker(bin, link_cmd, debug)) return 1;
   }
+
+  // TODO: Remove garbage (.s and .o)
 
   return ret;
 }

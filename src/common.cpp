@@ -14,7 +14,7 @@
 
 extern char **environ;
 
-bool call_cmd(const char *program, const std::vector<std::string> &args, bool debug, bool silent)
+bool call_cmd(bool linker, const char *program, const std::vector<std::string> &args, bool debug, bool silent)
 {
 #ifdef _WIN32
   std::string cmdline = "\"";
@@ -25,7 +25,7 @@ bool call_cmd(const char *program, const std::vector<std::string> &args, bool de
     cmdline += a;
   }
 
-  if (debug) println("Command: {}", cmdline);
+  if (debug) println("Invoking {}: {}", linker ? "linker" : "backend", cmdline);
 
   HANDLE nul;
   if (silent) {
@@ -52,7 +52,12 @@ bool call_cmd(const char *program, const std::vector<std::string> &args, bool de
   BOOL ok = CreateProcessA(nullptr, cmdline.data(), nullptr, nullptr, silent, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
 
   if (silent) CloseHandle(nul);
-  if (!ok) panic("CreateProcessA failed: {}", GetLastError());
+  if (!ok) {
+    DWORD err = GetLastError();
+    if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) {
+      panic("{} '{}' not found!", linker ? "Linker" : "Backend", program);
+    } else panic("CreateProcessA failed: {}", err);
+  }
 
   WaitForSingleObject(pi.hProcess, INFINITE);
   DWORD code = 0;
@@ -67,7 +72,7 @@ bool call_cmd(const char *program, const std::vector<std::string> &args, bool de
   for (const auto &str : args) argv.push_back(const_cast<char *>(str.data()));
 
   if (debug) {
-    print("Command: ");
+    print("Invoking {}: ", linker ? "linker" : "backend");
     for (size_t i = 0; char *a : argv) {
       if (i++ != 0) print(" ");
       print("{}", a);
@@ -88,7 +93,10 @@ bool call_cmd(const char *program, const std::vector<std::string> &args, bool de
 
   if (silent) posix_spawn_file_actions_destroy(&fa);
 
-  if (err != 0) panic("spawn failed: {}", strerror(err));
+  if (err != 0) {
+    if (err == ENOENT) panic("{} '{}' not found!", linker ? "Linker" : "Backend", program);
+    else panic("spawn failed: {}", strerror(err));
+  }
 
   int wstatus = 0;
   waitpid(pid, &wstatus, 0);
