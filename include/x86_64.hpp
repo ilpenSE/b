@@ -66,7 +66,7 @@ private:
        [&](ir::operand::Slt v) -> Operand { return Mem{.base=rbp, .disp=sf.slot_offset(v.idx)}; },
        [&](ir::operand::Lbl v) -> Operand { return as::External{v.name}; },
        [&](ir::operand::Reg v) -> Operand { return map_reg(v); },
-       [&](ir::operand::Blk v) -> Operand { return todo("convert Blk to asm operand"); }, // .Lname_idx
+       [&](ir::operand::Blk v) -> Operand { return as::Label{.idx=(size_t)v.idx}; },
        [&](auto &)             -> Operand { return {}; }
       );
   }

@@ -34,7 +34,7 @@ std::string Codegen::generate()
       // and elide unreachable blocks in -O1
       if (b.label == "fn.unreachable") continue;
 
-      as::Label lbl = {b.label, i};
+      as::Label lbl = {.idx=i};
       if (i++ != 0) m_dialect->label(lbl); // No need to generate entry block
       for (const auto &op : b.ops) emit_op(fn, lbl, op);
     }

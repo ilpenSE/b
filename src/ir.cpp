@@ -533,14 +533,15 @@ std::string ir::Module::to_string(size_t indentation) const
           result += str;
         };
 
-        auto append = [&]<typename T>(const T &o){ append_str(o.to_string()); };
+        auto append = [&](const Operand &o){ append_str(o.to_string()); };
+        auto append_place = [&](const Place &o){ append_str(o.to_string()); };
 
         match(op,
           [&](const None   &v) {},
-          [&](const Load   &v) { append(v.dst); append(v.src); },
-          [&](const Store  &v) { append(v.dst); append(v.src); },
+          [&](const Load   &v) { append(v.dst); append_place(v.src); },
+          [&](const Store  &v) { append_place(v.dst); append(v.src); },
           [&](const Ret    &v) { append(v.value); },
-          [&](const AddrOf &v) { append(v.dst); append(v.value); },
+          [&](const AddrOf &v) { append(v.dst); append_place(v.value); },
           [&](const Jmp    &v) { append(v.block); },
           [&](const Br     &v) { append(v.cond); append(v.then_b); append(v.else_b); },
           [&](const Call   &v) {

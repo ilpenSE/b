@@ -432,9 +432,9 @@ class IR {
     auto condition = expr_operand(fn, cond);
     if (!condition) return;
 
-    emit(fn, ir::Br{.cond=std::move(*condition),
-                    .then_b=make_block(then_b),
-                    .else_b=make_block(else_case ? else_b : end_b)});
+    // TODO: If condition is either Unary or Binary, inline it to ir::Br
+    // And codegen generates faster result
+    emit_br(fn, *condition, then_b, else_case ? else_b : end_b);
 
     fn.set_block(then_b);
     on_then(then_case);
@@ -454,7 +454,10 @@ class IR {
   ir::operand::Blk make_block(int idx)
   { return {idx}; }
 
+  // Returns either Imm, Str, Glb (can fail)
   ir::OperandOpt const_operand(const ir::Scope &scope, const ast::Node *n);
+
+  // Returns either Reg or what const_operand returns (can fail)
   ir::OperandOpt expr_operand(ir::Function &fn, const ast::Node *n);
   ir::PlaceOpt   lvalue_operand(ir::Function &fn, const ast::Node *n);
 

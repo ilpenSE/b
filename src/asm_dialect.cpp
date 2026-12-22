@@ -194,9 +194,7 @@ void Fasm::global(std::string_view sym)
 
 void Fasm::label(Label label)
 {
-  emit(".L{}", label.name);
-  if (label.idx != 0) emit("_{}", label.idx);
-  emitln(":");
+  emitln("{}:", label);
 }
 
 void Fasm::block(std::string_view block)

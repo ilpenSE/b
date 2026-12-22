@@ -194,7 +194,7 @@ using DataWord = std::variant<int64_t, std::string_view>;
 using LabelIdx = size_t;
 
 struct Label {
-  std::string_view name;
+  std::optional<std::string_view> name;
   LabelIdx idx;
 };
 struct Imm { int64_t value; };
@@ -395,6 +395,8 @@ namespace x86_64 {
   X(Shr, "shr") \
   X(Xor, "xor") \
   X(Cmp, "cmp") \
+  X(Jz, "jz") \
+  X(Jnz, "jnz") \
 
 enum class Instr {
 #define X(E, _) E,
@@ -536,8 +538,12 @@ template <>
 struct std::formatter<as::Label> : std::formatter<std::string_view> {
   auto format(const as::Label &lbl, std::format_context &ctx) const {
     auto out = ctx.out();
-    out = std::format_to(out, ".L{}", lbl.name);
-    if (lbl.idx != 0) out = std::format_to(out, "_{}", lbl.idx);
+    out = std::format_to(out, ".L");
+
+    if (lbl.name) {
+      out = std::format_to(out, "{}", *lbl.name);
+    }
+    if (!lbl.name || lbl.idx != 0) out = std::format_to(out, "{}", lbl.idx);
     return out;
   }
 };

@@ -22,8 +22,22 @@ void Codegen::emit_op(const ir::Function &fn, as::Label label, const ir::Op &op)
         [&](const ir::AddrOf &v) {
           lea(map_reg(v.dst), make_operand(v.value));
         },
-        [&](const ir::Jmp    &v) { todo("Jmp"); },
-        [&](const ir::Br     &v) { todo("Br"); },
+        [&](const ir::Jmp    &v) {
+          emit(Instr::Jmp, as::Label{.idx=(size_t)v.block.idx});
+        },
+        [&](const ir::Br     &v) {
+          // cmp cond, 0
+          // jnz then_b
+          // jmp else_b
+          auto c = make_operand(v.cond);
+          bool sc = false;
+
+          if (holds<as::Imm>(c)) { load_to_reg(m_abi->scratch2, c); sc = true; }
+
+          emit(Instr::Cmp, sc ? m_abi->scratch2 : c, as::Imm{0});
+          emit(Instr::Jnz, make_operand(v.then_b));
+          emit(Instr::Jmp, make_operand(v.else_b));
+        },
         [&](const ir::Call   &v) {
           auto nregs = m_abi->int_args.size();
           // Stack args
@@ -117,7 +131,13 @@ void Codegen::cmp(ir::BinOp op, const ir::Binary &b)
   auto rhs = make_operand(b.rhs);
   bool sc = arith_scratch(Instr::Cmp, dst, rhs);
   emit(i, Reg("al"));
-  emit(Instr::Movzx, sc ? m_abi->scratch2 : dst, Reg("al"));
+
+  if (sc) {
+    emit(Instr::Movzx, m_abi->scratch2, Reg("al"));
+  } else {
+    if (holds<Mem>(dst)) { sc = true; emit(Instr::Mov, m_abi->scratch2, dst); }
+    emit(Instr::Movzx, sc ? m_abi->scratch2 : dst, Reg("al"));
+  }
   if (sc) emit(Instr::Mov, dst, m_abi->scratch2);
 }
 
