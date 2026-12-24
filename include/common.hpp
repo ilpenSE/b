@@ -170,20 +170,22 @@ inline void eprint(std::format_string<Args...> fmt, Args &&...args)
   print(stderr, fmt, std::forward<Args>(args)...);
 }
 
-#define BASH_RED "\e[0;31m"
-#define BASH_RESET "\e[0m"
+constexpr auto BASH_RED = "\x1b[0;31m";
+constexpr auto BASH_RESET = "\x1b[0m";
+constexpr auto BASH_CUSTOM_YELLOW = "\x1b[38;2;255;221;51m";
+constexpr auto BASH_GREEN = "\x1b[0;32m";
 
 template <typename... Args>
 inline void log_err(std::format_string<Args...> fmt, Args &&... args)
 {
-  eprint(BASH_RED "ERROR: " BASH_RESET);
+  eprint("{} ERROR: {}", BASH_RED, BASH_RESET);
   eprintln(fmt, std::forward<Args>(args)...);
 }
 
 template <typename... Args>
 inline void log_fatal(std::format_string<Args...> fmt, Args &&... args)
 {
-  eprint(BASH_RED "FATAL: " BASH_RESET);
+  eprint("{}FATAL: {}", BASH_RED, BASH_RESET);
   eprintln(fmt, std::forward<Args>(args)...);
 }
 

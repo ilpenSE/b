@@ -28,11 +28,11 @@ constexpr flag::Table tbl{{
   {.name="-c",              .desc="Do not link, only generate object files"},
   {.name="-O0",             .desc="Don't optimize"},
   {.name="-O1",             .desc="Optimize at level 1"},
-  {.name="--debug",         .desc="Shows commands and their outputs"},
-  {.name="fold-consts",     .desc="constant folding (not implemented yet)",         .kind=flag::Kind::Directive},
-  {.name="register-alloc",  .desc="register allocation",      .kind=flag::Kind::Directive},
-  {.name="merge-strings",   .desc="string merging/interning", .kind=flag::Kind::Directive},
-  {.name="elide-dead-code", .desc="dead code elimination",    .kind=flag::Kind::Directive},
+  {.name="--verbose",       .desc="Shows internal invocations and their outputs", .alias="-v"},
+  {.name="fold-consts",     .desc="Constant folding (not implemented yet)",      .kind=flag::Kind::Directive},
+  {.name="elide-dead-code", .desc="Dead code elimination (not implemented yet)", .kind=flag::Kind::Directive},
+  {.name="register-alloc",  .desc="Register allocation",      .kind=flag::Kind::Directive},
+  {.name="merge-strings",   .desc="String merging/interning", .alias="intern-strings", .kind=flag::Kind::Directive},
   {.name="--help",          .desc="Print this help message",  .alias="-h"},
 }};
 
@@ -101,12 +101,13 @@ std::unique_ptr<Codegen> make_codegen(const CompilerConfig &cfg, const Target &t
 
 void list_targets(FILE *f = stdout)
 {
-  println(f, "Targets:");
+  println(f, "Available targets:");
   for (const auto &t : targets) {
     print(f, "    {}", t);
     if (t == DEFAULT_TARGET) print(f, " (default)");
     println(f, "");
   }
+  println("");
 }
 
 std::string &replace_extension(std::string &str, std::string_view ext)
@@ -131,33 +132,57 @@ const char *os_obj_ext(Os os)
 
 namespace fs = std::filesystem;
 
+const char *program_name;
+
+void usage(FILE *f = stdout)
+{
+  static auto usage_str = std::format("{}<...input files> {}[...OPTIONS]{}",
+                                      BASH_CUSTOM_YELLOW, BASH_GREEN, BASH_RESET);
+  tbl.usage(program_name, usage_str, f);
+}
+
 int main(int argc, char **argv)
 {
   std::error_code ec;
-  const char *program_name = *argv;
+  program_name = flag::shift(argc, argv);
   std::vector<File> input_files;
+  flag::Map flags;
 
-  flag::Parser p{tbl};
-
-  p.set_usage_str("<...input files> [...OPTIONS]");
-
-  if (!p.parse(argc, argv)) {
-    p.usage(program_name, stderr);
-    panic();
+  {
+    flag::Parser p{tbl};
+    while (p.next(argc, argv)) {
+      const auto &v = p.current;
+      if (p.error != flag::Error::None) {
+        if (v.name == "--target") {
+          list_targets(stderr);
+          panic("--target requires a target value!");
+        } else {
+          usage(stderr);
+          panic();
+        }
+      }
+      if (v.kind() == flag::Kind::None) {
+        auto fres = read_entire_file(v.name.data());
+        if (fres) {
+          input_files.push_back(std::move(*fres));
+        } else panic("could not find file: {}", v.name);
+      }
+      flags[v.name] = v;
+    }
   }
 
-  if (p.has("--help")) {
-    p.usage(program_name, stderr);
+  if (flags.contains("--help")) {
+    usage();
     return 0;
   }
 
-  if (p.has("--list-targets")) {
+  if (flags.contains("--list-targets")) {
     list_targets();
     return 0;
   }
 
   // Extract target
-  auto target_str = p.get("--target", DEFAULT_TARGET);
+  auto target_str = flags.get("--target", DEFAULT_TARGET);
   auto idx = find_target(target_str);
   if (!idx) {
     list_targets(stderr);
@@ -165,33 +190,28 @@ int main(int argc, char **argv)
   }
   const auto &[target, assembler] = target_specs[*idx];
 
-  // Collect files
-  for (int i = 1; i < argc; i++) {
-    std::string_view arg = argv[i];
-    if (*arg.data() != '-') {
-      auto fres = read_entire_file(argv[i]);
-      if (fres) {
-        input_files.push_back(std::move(*fres));
-      } else panic("could not find file: {}", arg);
-    }
-  }
-
   if (input_files.size() == 0) {
     panic("no input files");
   }
 
-  bool debug = p.has("--debug");
+  bool verbose = flags.get("--verbose", false);
 
-  auto cfg = CompilerConfig::make(p);
+  CompilerConfig cfg = {
+    .fold_consts    = flags.get("fold-consts",     true),
+    .merge_strings  = flags.get("merge-strings",   false),
+    .register_alloc = flags.get("register-alloc",  true),
+    .dce            = flags.get("elide-dead-code", false),
+  };
 
   // Main loop of each file
   int ret = 0;
-  bool dump_as = p.has("-S");
-  bool only_compile = p.has("-c");
+  bool dump_asm = flags.contains("-S");
+  bool only_com = flags.contains("-c");
+
   bool link = true;
   std::vector<std::string> objs{};
   defer {
-    if (!only_compile)
+    if (!only_com)
       for (const auto &o : objs) fs::remove(o, ec);
   };
 
@@ -207,7 +227,7 @@ int main(int argc, char **argv)
     ast::Program program = parser.parse_program();
     if (f.nerr != 0) { ret = 1; continue; }
 
-    if (p.has("--dump-ast")) {
+    if (flags.contains("--dump-ast")) {
       replace_extension(f.name, "ast");
 
       std::string result{};
@@ -224,7 +244,7 @@ int main(int argc, char **argv)
     const auto &[module, gscope] = irg.generate(program);
     if (f.nerr != 0) { ret = 1; continue; }
 
-    if (p.has("--emit-ir")) {
+    if (flags.contains("--emit-ir")) {
       replace_extension(f.name, "ir");
       if (!write_entire_file(f.name, module.to_string())) {
         panic("could not write entire file: {}", f.name);
@@ -242,12 +262,12 @@ int main(int argc, char **argv)
       panic("could not write entire file: {}", f.name);
     }
 
-    if (dump_as) continue;
+    if (dump_asm) continue;
 
     bool con = false;
     switch (assembler) {
     case Assembler::Fasm: {
-      if (!invoke_backend("fasm", {f.name}, debug, !debug)) { ret = 1; con = true; }
+      if (!invoke_backend("fasm", {f.name}, verbose, !verbose)) { ret = 1; con = true; }
     } break;
     case Assembler::Count: case Assembler::None: break;
     }
@@ -261,9 +281,9 @@ int main(int argc, char **argv)
   if (ret != 0) return ret;
 
   // Linking
-  if (!dump_as && !only_compile && link) {
+  if (!dump_asm && !only_com && link) {
     std::vector<std::string> link_cmd{};
-    auto output_file = p.get("--output", default_output(target.os));
+    auto output_file = flags.get("--output", default_output(target.os));
     auto [bin, info, flavor] = linker::find(target.os, target.arch);
 
     switch (flavor) {
@@ -287,7 +307,7 @@ int main(int argc, char **argv)
     }
 
     linker::output(flavor, output_file, link_cmd);
-    if (!invoke_linker(bin, link_cmd, debug)) return 1;
+    if (!invoke_linker(bin, link_cmd, verbose)) return 1;
   }
 
   return ret;

@@ -37,16 +37,6 @@
 
 struct CompilerConfig {
   bool fold_consts, merge_strings, register_alloc, dce;
-
-  template <size_t N>
-  static CompilerConfig make(const flag::Parser<N> &p) {
-    return {
-      .fold_consts    = p.has("fold-consts"),
-      .merge_strings  = p.has("merge-strings"),
-      .register_alloc = p.has("register-alloc"),
-      .dce            = p.has("elide-dead-code"),
-    };
-  }
 };
 
 #define ARCHS \
