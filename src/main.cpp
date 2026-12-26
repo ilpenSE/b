@@ -15,16 +15,13 @@
 #include <cassert>
 #include <cstring>
 
-void dump_ast(const ast::Program &program, std::string &out, int depth = 0);
-void dumper(const ast::Node *n, std::string &out, int depth);
-std::optional<size_t> find_target(std::string_view target);
 std::unique_ptr<Codegen> make_codegen(const CompilerConfig &cfg, const Target &t,
                                       Assembler assembler, const ir::Module &mod, const ir::Scope &s);
 void list_targets(FILE *f = stdout);
 std::string &replace_extension(std::string &str, std::string_view ext);
 
 struct {
-  std::optional<std::string_view> output_file;
+  std::string_view output_file;
   std::string_view target = DEFAULT_TARGET;
   bool help, list_targets, dump_ast, emit_ir,
     emit_asm, verbose, only_compile;
@@ -115,6 +112,15 @@ constexpr auto targets = std::to_array<std::string_view>({
   // and add GAS for linux
 });
 
+constexpr std::optional<size_t> find_target(std::string_view target)
+{
+  for (size_t i = 0; const auto &t : targets) {
+    if (t == target) return i;
+    i++;
+  }
+  return std::nullopt;
+}
+
 consteval std::pair<Target, Assembler> parse_target(std::string_view str)
 {
   auto rest = str;
@@ -173,20 +179,34 @@ int main(int argc, char **argv)
   std::error_code ec;
   program_name = flag::shift(argc, argv);
   std::vector<File> input_files;
+  auto [target, assembler] = target_specs[*find_target(DEFAULT_TARGET)];
+  flags.output_file = default_output(target.os);
 
   {
     flag::Parser p{tbl};
     while (p.next(argc, argv)) {
       auto c = p.current;
-      if (p.error != flag::Error::None) {
-        if (c == "--target") {
+      // Immediately extract target and set default for output file
+      if (c == "--target") {
+        if (p.error != flag::Error::None) {
           list_targets(stderr);
           panic("--target requires a target value!");
-        } else {
-          usage(stderr);
-          log_err("ERROR: {}: {}", c, p.error);
-          panic();
         }
+
+        auto idx = find_target(flags.target);
+        if (!idx) {
+          list_targets(stderr);
+          panic("target not found: '{}'", flags.target);
+        }
+
+        std::tie(target, assembler) = target_specs[*idx];
+        flags.output_file = default_output(target.os);
+      }
+
+      if (p.error != flag::Error::None) {
+        usage(stderr);
+        log_err("{}: {}", c, p.error);
+        panic();
       }
 
       if (p.positional) {
@@ -210,13 +230,6 @@ int main(int argc, char **argv)
     return 0;
   }
 
-  // Extract target
-  auto idx = find_target(flags.target);
-  if (!idx) {
-    list_targets(stderr);
-    panic("target not found: '{}'", flags.target);
-  }
-  const auto &[target, assembler] = target_specs[*idx];
 
   if (input_files.size() == 0) {
     panic("no input files");
@@ -300,8 +313,6 @@ int main(int argc, char **argv)
   // Linking
   if (!flags.emit_asm && !flags.only_compile && link) {
     std::vector<std::string> link_cmd{};
-
-    if (!flags.output_file) flags.output_file = default_output(target.os);
     auto [bin, info, flavor] = linker::find(target.os, target.arch);
 
     switch (flavor) {
@@ -324,166 +335,11 @@ int main(int argc, char **argv)
     } break;
     }
 
-    linker::output(flavor, *flags.output_file, link_cmd);
+    linker::output(flavor, flags.output_file, link_cmd);
     if (!invoke_linker(bin, link_cmd, flags.verbose)) return 1;
   }
 
   return ret;
-}
-
-static std::string join_params(const std::vector<ast::Name> &ps) {
-  std::string out;
-  for (size_t i = 0; auto &[name, _] : ps) {
-    if (i != 0) out += ", ";
-    out += name;
-    i++;
-  }
-  return out;
-}
-
-static void indent(std::string &out, int depth) { out.append(depth*2, ' '); }
-
-void dump_ast(const ast::Program &program, std::string &out, int depth)
-{
-  indent(out, depth);
-
-  out += "Program\n";
-  for (const auto &[name, var] : program.globals) {
-    out += "Global ";
-    if (var.is_vector) {
-      if (var.size) format_append(out, "{}[{}]", name, *var.size);
-      else format_append(out, "{}[]", name);
-    } else format_append(out, "{}", name);
-    out += '\n';
-    for (ast::Node *v : var.values) dumper(v, out, depth + 1);
-  }
-
-  for (const auto &[name, f] : program.functions) {
-    format_append(out, "FunDef {}({})\n", name, join_params(f.params));
-    dumper(f.body, out, depth + 1);
-  }
-}
-
-void dumper(const ast::Node *n, std::string &out, int depth)
-{
-  indent(out, depth);
-  if (!n) { out += "<null>\n"; return; }
-
-  match(n,
-    [&](const ast::Unary &unary) {
-      format_append(out, "Unary {} ({})\n", op_text(unary.op), unary.op);
-      dumper(unary.operand, out, depth + 1);
-    },
-    [&](const ast::Deref &d) {
-      out += "Deref\n";
-      dumper(d.operand, out, depth + 1);
-    },
-    [&](const ast::Label &l) {
-      out += "Label ";
-      out += l.name;
-      out += '\n';
-      dumper(l.body, out, depth + 1);
-    },
-    [&](const ast::CaseLabel &l) {
-      out += "CaseLabel\n";
-      dumper(l.value, out, depth + 1);
-      dumper(l.body, out, depth + 1);
-    },
-    [&](const ast::SwitchStmt &l) {
-      out += "SwitchStmt\n";
-      dumper(l.cond, out, depth + 1);
-      dumper(l.body, out, depth + 1);
-    },
-    [&](const ast::AddrOf &ao) {
-      out += "AddrOf\n";
-      dumper(ao.operand, out, depth + 1);
-    },
-    [&](const ast::AutoDecl &ad) {
-      out += "AutoDecl\n";
-      for (const ast::AutoVar &av : ad.vars) {
-        indent(out, depth + 1);
-        out += av.name;
-        if (av.size) {
-          format_append(out, "[{}]", *av.size);
-        }
-        out += '\n';
-      }
-    },
-    [&](const ast::Ternary &t) {
-      out += "Ternary\n";
-      dumper(t.cond, out, depth + 1);
-      dumper(t.then_expr, out, depth + 1);
-      if (t.else_expr) dumper(t.else_expr, out, depth + 1);
-    },
-    [&](const ast::GotoStmt &g) {
-      out += "Goto\n";
-      dumper(g.label, out, depth + 1);
-    },
-    [&](const ast::ReturnStmt &r) {
-      out += "Return\n";
-      dumper(r.ret_val, out, depth + 1);
-    },
-    [&](const ast::WhileStmt &w) {
-      out += "While\n";
-      dumper(w.cond, out, depth + 1);
-      dumper(w.body, out, depth + 1);
-    },
-    [&](const ast::Assign &a) {
-      out += a.op == TokenType::Eq ? "Assignment" : to_string(a.op);
-      out += '\n';
-      dumper(a.target, out, depth + 1);
-      dumper(a.value, out, depth + 1);
-    },
-    [&](const ast::IncDec &id) {
-      out += id.prefix ? "Pre" : "Post";
-      out += to_string(id.op);
-      out += '\n';
-      dumper(id.value, out, depth + 1);
-    },
-    [&](const ast::Block &b) {
-      out += "Block\n";
-      for (const ast::Node *s : b.stmts) dumper(s, out, depth + 1);
-    },
-    [&](const ast::ExtrnDecl &x) {
-      out += "Extrn";
-      for (const auto &[name, _] : x.names) {
-        out += ' ';
-        out += name;
-      }
-      out += '\n';
-    },
-    [&](const ast::FunCall &c) {
-      out += "Call\n";
-      indent(out, depth + 1); out += "callee:\n";
-      dumper(c.callee, out, depth + 2);
-      indent(out, depth + 1); out += "args:\n";
-      for (const ast::Node *a : c.args) dumper(a, out, depth + 2);
-    },
-    [&](const ast::BinOp &b) {
-      format_append(out, "BinOp '{}'\n", b.op);
-      dumper(b.lhs, out, depth + 1);
-      dumper(b.rhs, out, depth + 1);
-    },
-    [&](const ast::IfStmt &i) {
-      out += "If\n";
-      dumper(i.cond, out, depth + 1);
-      dumper(i.then_body, out, depth + 1);
-      if (i.else_body) dumper(i.else_body, out, depth + 1);
-    },
-    [&](const ast::Name &n)   { format_append(out, "Name {}\n", n.name); },
-    [&](const ast::Number &n) { format_append(out, "Number {}\n", n.value); },
-    [&](const ast::Char &c)   { format_append(out, "Char 0x{:x}\n", c.value); },
-    [&](const ast::String &s) { format_append(out, "String \"{}\"\n", s.value); }
-  );
-}
-
-std::optional<size_t> find_target(std::string_view target)
-{
-  for (size_t i = 0; const auto &t : targets) {
-    if (t == target) return i;
-    i++;
-  }
-  return std::nullopt;
 }
 
 std::unique_ptr<Codegen> make_codegen(const CompilerConfig &cfg, const Target &t, Assembler assembler, const ir::Module &mod, const ir::Scope &s)

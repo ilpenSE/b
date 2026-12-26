@@ -524,6 +524,154 @@ ast::FunDef Parser::parse_func(std::string_view name, Location loc)
   return {name, std::move(params), body, loc};
 }
 
+static void dumper(const ast::Node *n, std::string &out, int depth);
+static void indent(std::string &out, int depth) { out.append(depth*2, ' '); }
+static std::string join_params(const std::vector<ast::Name> &ps);
+
+void dump_ast(const ast::Program &program, std::string &out, int depth)
+{
+  indent(out, depth);
+
+  out += "Program\n";
+  for (const auto &[name, var] : program.globals) {
+    out += "Global ";
+    if (var.is_vector) {
+      if (var.size) format_append(out, "{}[{}]", name, *var.size);
+      else format_append(out, "{}[]", name);
+    } else format_append(out, "{}", name);
+    out += '\n';
+    for (ast::Node *v : var.values) dumper(v, out, depth + 1);
+  }
+
+  for (const auto &[name, f] : program.functions) {
+    format_append(out, "FunDef {}({})\n", name, join_params(f.params));
+    dumper(f.body, out, depth + 1);
+  }
+}
+
+static std::string join_params(const std::vector<ast::Name> &ps) {
+  std::string out;
+  for (size_t i = 0; auto &[name, _] : ps) {
+    if (i != 0) out += ", ";
+    out += name;
+    i++;
+  }
+  return out;
+}
+
+static void dumper(const ast::Node *n, std::string &out, int depth)
+{
+  indent(out, depth);
+  if (!n) { out += "<null>\n"; return; }
+
+  match(n,
+    [&](const ast::Unary &unary) {
+      format_append(out, "Unary {} ({})\n", op_text(unary.op), unary.op);
+      dumper(unary.operand, out, depth + 1);
+    },
+    [&](const ast::Deref &d) {
+      out += "Deref\n";
+      dumper(d.operand, out, depth + 1);
+    },
+    [&](const ast::Label &l) {
+      out += "Label ";
+      out += l.name;
+      out += '\n';
+      dumper(l.body, out, depth + 1);
+    },
+    [&](const ast::CaseLabel &l) {
+      out += "CaseLabel\n";
+      dumper(l.value, out, depth + 1);
+      dumper(l.body, out, depth + 1);
+    },
+    [&](const ast::SwitchStmt &l) {
+      out += "SwitchStmt\n";
+      dumper(l.cond, out, depth + 1);
+      dumper(l.body, out, depth + 1);
+    },
+    [&](const ast::AddrOf &ao) {
+      out += "AddrOf\n";
+      dumper(ao.operand, out, depth + 1);
+    },
+    [&](const ast::AutoDecl &ad) {
+      out += "AutoDecl\n";
+      for (const ast::AutoVar &av : ad.vars) {
+        indent(out, depth + 1);
+        out += av.name;
+        if (av.size) {
+          format_append(out, "[{}]", *av.size);
+        }
+        out += '\n';
+      }
+    },
+    [&](const ast::Ternary &t) {
+      out += "Ternary\n";
+      dumper(t.cond, out, depth + 1);
+      dumper(t.then_expr, out, depth + 1);
+      if (t.else_expr) dumper(t.else_expr, out, depth + 1);
+    },
+    [&](const ast::GotoStmt &g) {
+      out += "Goto\n";
+      dumper(g.label, out, depth + 1);
+    },
+    [&](const ast::ReturnStmt &r) {
+      out += "Return\n";
+      dumper(r.ret_val, out, depth + 1);
+    },
+    [&](const ast::WhileStmt &w) {
+      out += "While\n";
+      dumper(w.cond, out, depth + 1);
+      dumper(w.body, out, depth + 1);
+    },
+    [&](const ast::Assign &a) {
+      out += a.op == TokenType::Eq ? "Assignment" : to_string(a.op);
+      out += '\n';
+      dumper(a.target, out, depth + 1);
+      dumper(a.value, out, depth + 1);
+    },
+    [&](const ast::IncDec &id) {
+      out += id.prefix ? "Pre" : "Post";
+      out += to_string(id.op);
+      out += '\n';
+      dumper(id.value, out, depth + 1);
+    },
+    [&](const ast::Block &b) {
+      out += "Block\n";
+      for (const ast::Node *s : b.stmts) dumper(s, out, depth + 1);
+    },
+    [&](const ast::ExtrnDecl &x) {
+      out += "Extrn";
+      for (const auto &[name, _] : x.names) {
+        out += ' ';
+        out += name;
+      }
+      out += '\n';
+    },
+    [&](const ast::FunCall &c) {
+      out += "Call\n";
+      indent(out, depth + 1); out += "callee:\n";
+      dumper(c.callee, out, depth + 2);
+      indent(out, depth + 1); out += "args:\n";
+      for (const ast::Node *a : c.args) dumper(a, out, depth + 2);
+    },
+    [&](const ast::BinOp &b) {
+      format_append(out, "BinOp '{}'\n", b.op);
+      dumper(b.lhs, out, depth + 1);
+      dumper(b.rhs, out, depth + 1);
+    },
+    [&](const ast::IfStmt &i) {
+      out += "If\n";
+      dumper(i.cond, out, depth + 1);
+      dumper(i.then_body, out, depth + 1);
+      if (i.else_body) dumper(i.else_body, out, depth + 1);
+    },
+    [&](const ast::Name &n)   { format_append(out, "Name {}\n", n.name); },
+    [&](const ast::Number &n) { format_append(out, "Number {}\n", n.value); },
+    [&](const ast::Char &c)   { format_append(out, "Char 0x{:x}\n", c.value); },
+    [&](const ast::String &s) { format_append(out, "String \"{}\"\n", s.value); }
+  );
+}
+
 // Helpers
 
 // @Precondition: lit.type == TokenType::String || lit.type == TokenType::Character

@@ -206,13 +206,13 @@ inline void println(FILE *f, std::format_string<Args...> fmt, Args &&...args)
 template <typename... Args>
 inline void println(std::format_string<Args...> fmt, Args &&...args)
 {
-  println(stdout, fmt, std::forward<Args>(args)...);
+  detail::println(stdout, fmt, std::forward<Args>(args)...);
 }
 
 template <typename... Args>
 inline void eprintln(std::format_string<Args...> fmt, Args &&...args)
 {
-  println(stderr, fmt, std::forward<Args>(args)...);
+  detail::println(stderr, fmt, std::forward<Args>(args)...);
 }
 
 template <typename... Args>
@@ -225,13 +225,13 @@ inline void print(FILE *f, std::format_string<Args...> fmt, Args &&...args)
 template <typename... Args>
 inline void print(std::format_string<Args...> fmt, Args &&...args)
 {
-  print(stdout, fmt, std::forward<Args>(args)...);
+  detail::print(stdout, fmt, std::forward<Args>(args)...);
 }
 
 template <typename... Args>
 inline void eprint(std::format_string<Args...> fmt, Args &&...args)
 {
-  print(stderr, fmt, std::forward<Args>(args)...);
+  detail::print(stderr, fmt, std::forward<Args>(args)...);
 }
 
 constexpr std::string_view BASH_RED   = "\x1b[0;31m";
@@ -343,7 +343,7 @@ struct Table {
     if (toggle) {
       if (n.starts_with('-')) throw "Toggle name or alias should NOT start with '-'";
     } else {
-      if (!n.starts_with('-')) throw "Flag name or alias must start with '-'";
+      if (!n.starts_with('-')) throw "Flag that's not toggle name or alias must start with '-'";
       if (n == "-" || n == "--") throw "'-' and '--' are reserved";
     }
   }
@@ -389,6 +389,11 @@ struct Table {
     constexpr std::string_view prefix =
       detail::join_strings<toggle_prefix, obracket, toggle_no, cbracket>::value;
 
+    constexpr std::string_view defval_prefix = "[=";
+    constexpr std::string_view defval_suffix = "]";
+    constexpr std::string_view defval_on = "on";
+    constexpr std::string_view defval_off = "off";
+
     bool colored_tty = is_colored_tty(f);
     auto clr_lbl = colored_tty ? detail::BASH_LABEL : "";
     auto clr_rst = colored_tty ? detail::BASH_RESET : "";
@@ -398,8 +403,9 @@ struct Table {
                     clr_lbl, clr_rst, clr_cyn, prog, clr_rst, usage_str);
     detail::println(f, "{}Options{}:", clr_lbl, clr_rst);
 
-    auto compute = [prefix](const Spec &s) {
+    auto compute = [&](const Spec &s) {
       struct {
+        std::variant<std::string_view, int, bool> default_value;
         std::string_view prefix;
         size_t alias_sz, name_sz, desc_sz;
         bool is_togg;
@@ -410,6 +416,41 @@ struct Table {
         .desc_sz  = s.desc.size(),
         .is_togg  = s.is_toggle(),
       };
+
+      auto visitor = [&](const auto &self, auto b) -> decltype(r.default_value) {
+        using B = decltype(b);
+        if constexpr (std::same_as<B, Toggle>) {
+          if (std::holds_alternative<std::monostate>(b.value))
+            return *b.set;
+          else
+            return self(self, b.value);
+        } else if constexpr (std::same_as<B, std::optional<int> *> ||
+          std::same_as<B, std::optional<std::string_view> *>) {
+          if (b->has_value()) return b->value();
+          return "<unknown>";
+        } else if constexpr (std::same_as<B, std::string_view *> ||
+          std::same_as<B, int *>) {
+          return *b;
+        } else if constexpr (std::same_as<B, bool *>) {
+          return *b;
+        } else return "<unreachable>";
+      };
+
+      r.default_value = std::visit([&](auto b) { return visitor(visitor, b); }, s.bind);
+
+      size_t value_size = 0;
+      if (int *i = std::get_if<int>(&r.default_value)) {
+        value_size = *i < 0 ? 1 : 0;
+        do {
+          ++value_size;
+          *i /= 10;
+        } while (*i != 0);
+      } else if (bool *b = std::get_if<bool>(&r.default_value)) {
+        value_size = *b ? defval_on.size() : defval_off.size();
+      } else {
+        value_size = std::get<std::string_view>(r.default_value).size() + 2; // 2: quotes
+      }
+      r.desc_sz += value_size + defval_prefix.size() + defval_suffix.size() + 1; // 1: space
 
       if (r.is_togg) {
         r.prefix = prefix;
@@ -435,7 +476,7 @@ struct Table {
     detail::println(f, "{:<{}}├─{:─<{}}─┼─{:─<{}}─┼─{:─<{}}─┤",
                     "", offset, "", alias_w, "", name_w, "", desc_w);
 
-    for (const auto &s : specs) {
+    for (const Spec &s : specs) {
       auto fixed = compute(s);
       const bool has_alias = s.alias.size() > 0;
 
@@ -447,11 +488,23 @@ struct Table {
         detail::print(f, "{:<{}}", "", alias_w);
       }
 
-      detail::println(f, " │ {}{} {:<{}}│ {:<{}} │",
+      detail::print(f, " │ {}{} {:<{}}│ {} ",
                       fixed.prefix,
                       s.name,
                       "", name_w - fixed.name_sz,
-                      s.desc, desc_w);
+                      s.desc);
+
+      detail::print("{}", defval_prefix);
+
+      auto *defvalp = &fixed.default_value;
+      if (int *i = std::get_if<int>(defvalp)) {
+        detail::print("{}", *i);
+      } else if (bool *b = std::get_if<bool>(defvalp)) {
+        detail::print("{}", *b ? defval_on : defval_off);
+      } else {
+        detail::print("\"{}\"", std::get<std::string_view>(*defvalp));
+      }
+      detail::println("{}{:<{}} │", defval_suffix, "", desc_w - fixed.desc_sz);
     }
     detail::println(f, "{:<{}}└─{:─<{}}─┴─{:─<{}}─┴─{:─<{}}─┘", "", offset, "", alias_w, "", name_w, "", desc_w);
   }

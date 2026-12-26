@@ -12,7 +12,7 @@
 #include "flag.hpp"
 
 #if defined(__x86_64__) || defined(_M_X64)
-#define HOST_ARCH Arch::X86_64
+  #define HOST_ARCH Arch::X86_64
 
 #ifdef __linux__
   #define DEFAULT_TARGET "x86_64-fasm-linux"
@@ -23,6 +23,9 @@
   #define HOST_LINKER "link.exe"
   #define HOST_OS Os::Windows
 #elif defined(__APPLE__) && defined(__MACH__)
+  #define DEFAULT_TARGET "x86_64-llvmas-darwin"
+  #define HOST_LINKER "ld"
+  #define HOST_OS Os::Darwin
   #error "MacOS not supported"
 #else
   #error "Unsupported platform"
@@ -107,8 +110,8 @@ constexpr std::string_view default_output(Os os)
 {
   switch (os) {
   case Os::Windows: return "a.exe";
-  case Os::Linux:   return "a.out";
-  case Os::Darwin:  todo();
+  case Os::Linux:
+  case Os::Darwin:  return "a.out";
   default: break;
   }
   return "<unknown>";
@@ -159,7 +162,7 @@ constexpr std::string_view to_string(DiagLevel lvl)
 DIAG_LEVELS
 #undef X
   }
-  return "control reaches end of non-void function";
+  return "<unknown>";
 }
 
 SPECIALIZE_SV_FORMATTER_FOR(DiagLevel);

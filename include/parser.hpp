@@ -194,6 +194,8 @@ concept NodeType = is_alternative_of<T, NodeVariant>::value;
 
 } // namespace ast
 
+extern void dump_ast(const ast::Program &program, std::string &out, int depth = 0);
+
 class Parser {
   Lexer &m_l;
   File &m_tu;
