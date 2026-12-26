@@ -52,7 +52,6 @@ $ ./build/b --help
 
 ## Deviations
 
-- Compound assignments are like in C. So we have `+=` instead of `=+`
 - Word size is 64 bits. Because all modern computers are 64 bit.
 - "Libb" (standart library of B) isn't used or implemented, using libc instead.
 - Strings're terminated with `\0` (null-terminator) not `*e` (end-of-file) to interact with libc.

@@ -28,6 +28,7 @@ struct {
 } flags;
 
 CompilerConfig cfg = {
+  .classic_compound_assignments = true,
   .fold_consts    = true,
   .merge_strings  = false,
   .register_alloc = true,
@@ -77,6 +78,11 @@ constexpr flag::Table tbl{{
     .name="--verbose", .desc="Shows internal invocations and their outputs",
     .alias="-v",
     .bind=&flags.verbose,
+  },
+
+  {
+    .name="classic-compound-assignments", .desc="Make compound assignments like in classic B",
+    .bind=flag::Toggle{.set=&cfg.classic_compound_assignments},
   },
 
   {

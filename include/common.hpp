@@ -1,8 +1,9 @@
 #pragma once
-#include <variant>
-#include <format>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <variant>
+#include <format>
 #include <vector>
 #include <source_location>
 #include <concepts>

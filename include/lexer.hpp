@@ -4,78 +4,46 @@
 #include <format>
 #include <cstddef>
 
+#define TOKEN_TYPES                                          \
+ X(None) X(End) X(Number) X(String) X(Char) X(Ident)         \
+ X(Colon) X(LessThan) X(GreaterThan)                         \
+ X(OCurly) X(CCurly)                                         \
+ X(OBracket) X(CBracket)                                     \
+ X(OParen) X(CParen)                                         \
+ X(Semicolon) X(Not) X(Asterisk) X(Slash)                    \
+ X(Comma) X(Ampersand) X(Question)                           \
+ X(Plus) X(Minus) X(Inc) X(Dec) X(Shl) X(Shr) X(Mod) X(Pipe) \
+ X(EqEq) X(NotEq) X(LessEq) X(GreaterEq) X(Eq)               \
+ X(CShlAssign) X(CShrAssign) X(CPlusAssign) X(CMinusAssign)  \
+ X(CMulAssign) X(CDivAssign) X(CAndAssign) X(COrAssign)      \
+ X(CModAssign)                                               \
+ X(ShlAssign) X(ShrAssign) X(PlusAssign)                     \
+ X(MinusAssign) X(MulAssign) X(DivAssign)                    \
+ X(AndAssign) X(OrAssign) X(ModAssign)                       \
+
 enum class TokenType {
-  // Single character tokens
-  Colon = ':', Eq = '=', LessThan = '<', GreaterThan = '>',
-  OCurly = '{', CCurly = '}', OBracket = '[', CBracket = ']',
-  OParen = '(', CParen = ')', Semicolon = ';', Not = '!',
-  Asterisk = '*', Slash = '/', Comma = ',', Ampersand = '&',
-  Mod = '%', Pipe = '|', Question = '?', Plus = '+', Minus = '-',
-
-  // Special tokens
-  End = '\0', None = 256, Number, String, Char, Ident,
-
-  // Operators with multiple chars
-  ShlAssign, ShrAssign, EqEq, NotEq,
-  LessEq, GreaterEq, Shl, Shr,
-  Inc, Dec, PlusAssign, MinusAssign,
-  MulAssign, DivAssign, ModAssign,
-  AndAssign, OrAssign
+#define X(E) E,
+TOKEN_TYPES
+#undef X
 };
 
 constexpr std::string_view to_string(TokenType tt)
 {
   switch (tt) {
-  case TokenType::End: return "End";
-  case TokenType::Number: return "Number";
-  case TokenType::String: return "String";
-  case TokenType::Char: return "Char";
-  case TokenType::Ident: return "Ident";
-  case TokenType::OCurly: return "OCurly";
-  case TokenType::CCurly: return "CCurly";
-  case TokenType::OBracket: return "OBracket";
-  case TokenType::CBracket: return "CBracket";
-  case TokenType::GreaterThan: return "GreaterThan";
-  case TokenType::LessThan: return "LesserThan";
-  case TokenType::OParen: return "OParen";
-  case TokenType::CParen: return "CParen";
-  case TokenType::Semicolon: return "Semicolon";
-  case TokenType::Colon: return "Colon";
-  case TokenType::Eq: return "Eq";
-  case TokenType::Plus: return "Plus";
-  case TokenType::Minus: return "Minus";
-  case TokenType::Asterisk: return "Asterisk";
-  case TokenType::Slash: return "Slash";
-  case TokenType::Comma: return "Comma";
-  case TokenType::Ampersand: return "Ampersand";
-  case TokenType::Mod: return "Mod";
-  case TokenType::Pipe: return "Pipe";
-  case TokenType::Question: return "Question";
-  case TokenType::None: return "None";
-  case TokenType::ShlAssign: return "ShlAssign";
-  case TokenType::ShrAssign: return "ShrAssign";
-  case TokenType::EqEq: return "EqEq";
-  case TokenType::NotEq: return "NotEq";
-  case TokenType::LessEq: return "LessEq";
-  case TokenType::GreaterEq: return "GreaterEq";
-  case TokenType::Shl: return "Shl";
-  case TokenType::Shr: return "Shr";
-  case TokenType::Inc: return "Inc";
-  case TokenType::Dec: return "Dec";
-  case TokenType::PlusAssign: return "PlusAssign";
-  case TokenType::MinusAssign: return "MinusAssign";
-  case TokenType::MulAssign: return "MulAssign";
-  case TokenType::DivAssign: return "DivAssign";
-  case TokenType::ModAssign: return "ModAssign";
-  case TokenType::AndAssign: return "AndAssign";
-  case TokenType::OrAssign: return "OrAssign";
-  default: return "<invalid>";
+#define X(E) case TokenType::E: return #E;
+TOKEN_TYPES
+#undef X
   }
+  return "<unknown>";
 }
 
 extern std::string_view op_text(TokenType t);
 extern bool is_assign_op(TokenType t);
+extern bool is_cassign_op(TokenType t);
+extern bool is_bassign_op(TokenType t);
 extern bool is_constant(TokenType t);
+extern TokenType to_cassign_op(TokenType b);
+extern TokenType to_bassign_op(TokenType c);
 
 SPECIALIZE_SV_FORMATTER_FOR(TokenType);
 

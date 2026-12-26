@@ -39,6 +39,7 @@
 #endif
 
 struct CompilerConfig {
+  bool classic_compound_assignments;
   bool fold_consts, merge_strings, register_alloc, dce;
 };
 
@@ -279,7 +280,7 @@ namespace codegen {
     std::vector<RegT> allocatable_caller() const
     {
       std::vector<RegT> out;
-      for (const RegT &r : callee_saved) {
+      for (const RegT &r : caller_saved) {
         if (r == ret || r == scratch || r == scratch2) continue;
         if (std::ranges::find(int_args, r) != int_args.end()) continue;
         out.push_back(r);

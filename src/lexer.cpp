@@ -2,17 +2,27 @@
 #include <cctype>
 
 namespace {
+
 constexpr const Token ops[] = {
-  {TokenType::ShlAssign, "<<="}, {TokenType::ShrAssign, ">>="},
+  {TokenType::CShlAssign, "<<="}, {TokenType::CShrAssign, ">>="}, // C-style compound assignments
+  {TokenType::ShlAssign, "=<<"},  {TokenType::ShrAssign, "=>>"}, // Classic compound assignments
 
   {TokenType::EqEq, "=="},       {TokenType::NotEq, "!="},
   {TokenType::LessEq, "<="},     {TokenType::GreaterEq, ">="},
   {TokenType::Shl, "<<"},        {TokenType::Shr, ">>"},
   {TokenType::Inc, "++"},        {TokenType::Dec, "--"},
-  {TokenType::PlusAssign, "+="}, {TokenType::MinusAssign, "-="},
-  {TokenType::MulAssign, "*="},  {TokenType::DivAssign, "/="},
-  {TokenType::ModAssign, "%="},  {TokenType::AndAssign, "&="},
-  {TokenType::OrAssign, "|="},
+
+  // C-style compound assignments
+  {TokenType::CPlusAssign, "+="}, {TokenType::CMinusAssign, "-="},
+  {TokenType::CMulAssign, "*="},  {TokenType::CDivAssign, "/="},
+  {TokenType::CModAssign, "%="},  {TokenType::CAndAssign, "&="},
+  {TokenType::COrAssign, "|="},
+
+  // Classic compound assignments
+  {TokenType::PlusAssign, "=+"}, {TokenType::MinusAssign, "=-"},
+  {TokenType::MulAssign, "=*"},  {TokenType::DivAssign, "=/"},
+  {TokenType::ModAssign, "=%"},  {TokenType::AndAssign, "=&"},
+  {TokenType::OrAssign, "=|"},
 
   {TokenType::OCurly, "{"},    {TokenType::CCurly, "}"},
   {TokenType::OBracket, "["},  {TokenType::CBracket, "]"},
@@ -34,7 +44,8 @@ constexpr auto make_ops_table()
   return t;
 }
 
-constexpr auto ops_table = make_ops_table();
+static constexpr auto ops_table = make_ops_table();
+static constexpr size_t non_shared_compound_assignments_count = 9;
 } // namespace
 
 bool is_constant(TokenType t)
@@ -47,19 +58,42 @@ bool is_constant(TokenType t)
   }
 }
 
-bool is_assign_op(TokenType t)
+bool is_cassign_op(TokenType t)
 {
   switch (t) {
-  case TokenType::Eq: case TokenType::PlusAssign:
-  case TokenType::MinusAssign: case TokenType::MulAssign:
-  case TokenType::DivAssign: case TokenType::ModAssign:
-  case TokenType::ShlAssign: case TokenType::ShrAssign:
-  case TokenType::AndAssign: case TokenType::OrAssign:
+  case TokenType::CPlusAssign:
+  case TokenType::CMinusAssign: case TokenType::CMulAssign:
+  case TokenType::CDivAssign:   case TokenType::CModAssign:
+  case TokenType::CShlAssign:   case TokenType::CShrAssign:
+  case TokenType::CAndAssign:   case TokenType::COrAssign:
     return true;
   default:
     return false;
   }
 }
+
+bool is_bassign_op(TokenType t)
+{
+  switch (t) {
+  case TokenType::PlusAssign:
+  case TokenType::MinusAssign:  case TokenType::MulAssign:
+  case TokenType::DivAssign:    case TokenType::ModAssign:
+  case TokenType::ShlAssign:    case TokenType::ShrAssign:
+  case TokenType::AndAssign:    case TokenType::OrAssign:
+    return true;
+  default:
+    return false;
+  }
+}
+
+bool is_assign_op(TokenType t)
+{ return is_cassign_op(t) || is_bassign_op(t) || t == TokenType::Eq; }
+
+TokenType to_cassign_op(TokenType b)
+{ return static_cast<TokenType>(static_cast<size_t>(b) - non_shared_compound_assignments_count); }
+
+TokenType to_bassign_op(TokenType c)
+{ return static_cast<TokenType>(static_cast<size_t>(c) + non_shared_compound_assignments_count);}
 
 std::string_view op_text(TokenType t)
 { return ops_table[static_cast<size_t>(t)]; }
@@ -156,9 +190,24 @@ Token Lexer::next()
   // operator / symbol
   std::string_view rest = m_buf.substr(m_cur);
   for (auto &op : ops) {
-    if (rest.starts_with(op.lexeme)) {
-      Token t = {.type=op.type, .loc={.row=m_row, .col=m_col}};
-      for (size_t i = 0; i < op.lexeme.size(); i++) advance();
+    auto ttext = op.lexeme;
+    TokenType ttype = op.type;
+
+    if (rest.starts_with(ttext)) {
+      Location loc = {.row=m_row, .col=m_col};
+
+      File::ReportErrorOpts err_opts = {.loc=loc, .len=ttext.size()};
+      bool b = m_cfg.classic_compound_assignments;
+      if ((b ? is_cassign_op : is_bassign_op)(ttype)) {
+        diag_error(err_opts, "{}-style compound assignments aren't supported.",
+                  b ? "C" : "B");
+        diag_note(err_opts, "Pass -f{}classic-compound-assignments to have {}-style compound assignments",
+                 b ? "no-" : "", b ? "C" : "B");
+        ttype = (b ? to_bassign_op : to_cassign_op)(ttype);
+      }
+
+      Token t = {.type=ttype, .loc=loc};
+      for (size_t i = 0; i < ttext.size(); i++) advance();
       return t;
     }
   }
@@ -169,7 +218,7 @@ Token Lexer::next()
   Token t = {.type=TokenType::None, .lexeme=m_buf.substr(m_cur, 1),
              .loc={.row=m_row, .col=m_col}};
   advance();
-  diag_error("unexpected characeter '{}'", t.lexeme);
+  diag_error("unexpected character '{}'", t.lexeme);
   return t;
 }
 

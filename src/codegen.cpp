@@ -29,13 +29,15 @@ std::string Codegen::generate()
     m_dialect->comment("function prolog");
     gen_func_prolog(fn);
     nline();
-    for (size_t i = 0; const auto &b : fn.blocks) {
+    for (size_t i = 0; i < fn.blocks.size(); i++) {
+      const auto &b = fn.blocks[i];
+
       // TODO: implement proper control flow analyzer
       // and elide unreachable blocks in -O1
       if (b.label == "fn.unreachable") continue;
 
       as::Label lbl = {.idx=i};
-      if (i++ != 0) m_dialect->label(lbl); // No need to generate entry block
+      if (i != 0) m_dialect->label(lbl); // No need to generate entry block
       for (const auto &op : b.ops) emit_op(fn, lbl, op);
     }
 

@@ -187,7 +187,7 @@ void IR::generate_switchstmt(ir::Function &fn, const ast::SwitchStmt &s)
     emit_br(fn, c, casee.idx, next);
     fn.set_block(next);
   }
-
+  emit_jmp(fn, end_b);
   fn.set_block(end_b);
 }
 
@@ -392,6 +392,7 @@ ir::OperandOpt IR::expr_operand(ir::Function &fn, const ast::Node *n)
       ir::Operand val;
       if (as.op == TokenType::Eq) {
         auto opt = expr_operand(fn, as.value);
+        if (!opt) return std::nullopt;
         val = std::move(*opt);
       } else {
         auto old = emit_load(fn, *lhs);
@@ -411,7 +412,9 @@ ir::OperandOpt IR::expr_operand(ir::Function &fn, const ast::Node *n)
     [&](ast::AddrOf ao) -> ir::OperandOpt {
       auto loc = lvalue_operand(fn, ao.operand);
       if (!loc) return std::nullopt;
-      // TODO: Fold &*p into p if loc holds Ptr (-O1)
+      if (auto *p = std::get_if<ir::operand::Ptr>(&*loc)) {
+        return p->reg;
+      }
       return emit_addrof(fn, *loc);
     },
     [&](ast::Name ident) -> ir::OperandOpt {
@@ -450,7 +453,6 @@ ir::OperandOpt IR::expr_operand(ir::Function &fn, const ast::Node *n)
 
 ir::OperandOpt IR::const_operand(const ir::Scope &scope, const ast::Node *n)
 {
-  // TODO: Constant folder (-O1)
   return match<ir::OperandOpt>(n,
     [&](ast::Number num)        -> ir::OperandOpt { return make_imm(num.value); },
     [&](ast::Char ch)           -> ir::OperandOpt { return make_imm(ch.value); },

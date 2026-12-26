@@ -270,50 +270,42 @@ constexpr UnaryOp unary_op_of(TokenType tt)
 constexpr BinOp binop_of(TokenType tt)
 {
   switch (tt) {
-  case TokenType::PlusAssign:
-  case TokenType::Plus:
+  case TokenType::CPlusAssign: case TokenType::PlusAssign: case TokenType::Plus:
     return BinOp::Add;
-  case TokenType::MinusAssign:
-  case TokenType::Minus:
+
+  case TokenType::CMinusAssign: case TokenType::MinusAssign: case TokenType::Minus:
     return BinOp::Sub;
-  case TokenType::MulAssign:
-  case TokenType::Asterisk:
+
+  case TokenType::CMulAssign: case TokenType::MulAssign: case TokenType::Asterisk:
     return BinOp::Mult;
-  case TokenType::DivAssign:
-  case TokenType::Slash:
+
+  case TokenType::CDivAssign: case TokenType::DivAssign: case TokenType::Slash:
     return BinOp::Div;
-  case TokenType::ModAssign:
-  case TokenType::Mod:
+
+  case TokenType::CModAssign: case TokenType::ModAssign: case TokenType::Mod:
     return BinOp::Mod;
-  case TokenType::AndAssign:
-  case TokenType::Ampersand:
+
+  case TokenType::CAndAssign: case TokenType::AndAssign: case TokenType::Ampersand:
     return BinOp::And;
-  case TokenType::OrAssign:
-  case TokenType::Pipe:
+
+  case TokenType::COrAssign: case TokenType::OrAssign: case TokenType::Pipe:
     return BinOp::Or;
-  case TokenType::ShlAssign:
-  case TokenType::Shl:
+
+  case TokenType::CShlAssign: case TokenType::ShlAssign: case TokenType::Shl:
     return BinOp::Shl;
-  case TokenType::ShrAssign:
-  case TokenType::Shr:
+
+  case TokenType::CShrAssign: case TokenType::ShrAssign: case TokenType::Shr:
     return BinOp::Shr;
-  case TokenType::Inc:
-    return BinOp::Add;
-  case TokenType::Dec:
-    return BinOp::Sub;
-  case TokenType::GreaterThan:
-    return BinOp::Gt;
-  case TokenType::LessThan:
-    return BinOp::Lt;
-  case TokenType::LessEq:
-    return BinOp::Le;
-  case TokenType::GreaterEq:
-    return BinOp::Ge;
-  case TokenType::EqEq:
-    return BinOp::Eq;
-  case TokenType::NotEq:
-    return BinOp::NotEq;
-  default: return BinOp::None;
+
+  case TokenType::Inc:         return BinOp::Add;
+  case TokenType::Dec:         return BinOp::Sub;
+  case TokenType::GreaterThan: return BinOp::Gt;
+  case TokenType::LessThan:    return BinOp::Lt;
+  case TokenType::LessEq:      return BinOp::Le;
+  case TokenType::GreaterEq:   return BinOp::Ge;
+  case TokenType::EqEq:        return BinOp::Eq;
+  case TokenType::NotEq:       return BinOp::NotEq;
+  default:                     return BinOp::None;
   }
 }
 

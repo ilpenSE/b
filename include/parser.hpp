@@ -46,7 +46,7 @@ constexpr int binop_prec(TokenType t)
   switch (t) {
   case TokenType::Asterisk:
   case TokenType::Slash:
-  case TokenType::Mod:     return 10;
+  case TokenType::Mod:        return 10;
 
   case TokenType::Plus:
   case TokenType::Minus:       return 9;
