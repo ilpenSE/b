@@ -33,6 +33,7 @@ CompilerConfig cfg = {
   .merge_strings  = false,
   .register_alloc = true,
   .dce            = false,
+  .cxx_style_comments = false,
 };
 
 constexpr flag::Table tbl{{
@@ -83,6 +84,11 @@ constexpr flag::Table tbl{{
   {
     .name="classic-compound-assignments", .desc="Make compound assignments like in classic B",
     .bind=flag::Toggle{.set=&cfg.classic_compound_assignments},
+  },
+
+  {
+    .name="c++-style-comments", .desc="Support for C++ style (//) comments",
+    .bind=flag::Toggle{.set=&cfg.cxx_style_comments},
   },
 
   {

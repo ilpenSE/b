@@ -144,23 +144,41 @@ Token Lexer::read_ident()
 
 void Lexer::skip_comments_or_whitespaces()
 {
+  auto skipn = [&](size_t n){
+    for (size_t i = 0; i < n; i++) advance();
+  };
+
+  auto cursor_expect = [&](std::string_view at) -> bool {
+    if (m_cur + at.size() - 1 >= m_buf.size()) {
+      return false;
+    }
+
+    if (m_buf.substr(m_cur, at.size()) == at) {
+      skipn(at.size());
+      return true;
+    }
+    return false;
+  };
+
+  auto cursor_eol = [&]{ return cursor_expect("\n") || cursor_expect("\r\n"); };
+
   while (true) {
     while (isspace((unsigned char)peek())) advance();
-    char c = peek();
-    if (c == '/' && m_cur + 1 < m_buf.size() && m_buf[m_cur + 1] == '*') {
-      size_t start_row = m_row, start_col = m_col;
-      advance(); advance(); // skip '/*'
+    size_t start_row = m_row, start_col = m_col;
+    if (cursor_expect("/*")) {
       while (1) {
         if (m_cur >= m_buf.size()) {
           diag_error(start_row, start_col, "unclosed comment");
           break;
         }
-        if (m_buf[m_cur] == '*'
-          && m_cur + 1 < m_buf.size()
-          && m_buf[m_cur + 1] == '/') {
-          advance(); advance(); // skip '*/'
-          break;
-        }
+        if (cursor_expect("*/")) break;
+        advance(); // skip char in comment
+      }
+      continue;
+    } else if (m_cfg.cxx_style_comments && cursor_expect("//")) {
+      while (1) {
+        if (cursor_expect("\\") && !cursor_eol()) advance();
+        if (cursor_expect("\n") || m_cur >= m_buf.size()) break;
         advance(); // skip char in comment
       }
       continue;
