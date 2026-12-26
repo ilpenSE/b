@@ -17,23 +17,96 @@
 
 void dump_ast(const ast::Program &program, std::string &out, int depth = 0);
 void dumper(const ast::Node *n, std::string &out, int depth);
+std::optional<size_t> find_target(std::string_view target);
+std::unique_ptr<Codegen> make_codegen(const CompilerConfig &cfg, const Target &t,
+                                      Assembler assembler, const ir::Module &mod, const ir::Scope &s);
+void list_targets(FILE *f = stdout);
+std::string &replace_extension(std::string &str, std::string_view ext);
+
+struct {
+  std::optional<std::string_view> output_file;
+  std::string_view target = DEFAULT_TARGET;
+  bool help, list_targets, dump_ast, emit_ir,
+    emit_asm, verbose, only_compile;
+} flags;
+
+CompilerConfig cfg = {
+  .fold_consts    = true,
+  .merge_strings  = false,
+  .register_alloc = true,
+  .dce            = false,
+};
 
 constexpr flag::Table tbl{{
-  {.name="--output",        .desc="Set output file",            .alias="-o", .kind=flag::Kind::Str},
-  {.name="--target",        .desc="Specify target compiled to", .alias="-t", .kind=flag::Kind::Str},
-  {.name="--list-targets",  .desc="List compilation targets",   .alias="--targets", },
-  {.name="--dump-ast",      .desc="Dumps AST of each file"},
-  {.name="--emit-ir",       .desc="Emit intermediate representation of compiled source code"},
-  {.name="-S",              .desc="Emit assembly of compiled source code"},
-  {.name="-c",              .desc="Do not link, only generate object files"},
-  {.name="-O0",             .desc="Don't optimize"},
-  {.name="-O1",             .desc="Optimize at level 1"},
-  {.name="--verbose",       .desc="Shows internal invocations and their outputs", .alias="-v"},
-  {.name="fold-consts",     .desc="Constant folding (not implemented yet)",      .kind=flag::Kind::Directive},
-  {.name="elide-dead-code", .desc="Dead code elimination (not implemented yet)", .kind=flag::Kind::Directive},
-  {.name="register-alloc",  .desc="Register allocation",      .kind=flag::Kind::Directive},
-  {.name="merge-strings",   .desc="String merging/interning", .alias="intern-strings", .kind=flag::Kind::Directive},
-  {.name="--help",          .desc="Print this help message",  .alias="-h"},
+  {
+    .name="--output", .desc="Set output file",
+    .alias="-o",
+    .bind=&flags.output_file,
+  },
+
+  {
+    .name="--target", .desc="Specify target compiled to",
+    .alias="-t",
+    .bind=&flags.target,
+  },
+
+  {
+    .name="--list-targets", .desc="List compilation targets",
+    .alias="--targets",
+    .bind=&flags.list_targets,
+  },
+
+  {
+    .name="--dump-ast", .desc="Emit AST of each file",
+    .bind=&flags.dump_ast,
+  },
+
+  {
+    .name="--emit-ir", .desc="Emit intermediate representation",
+    .bind=&flags.emit_ir,
+  },
+
+  {
+    .name="-S", .desc="Emit generated assembly",
+    .bind=&flags.emit_asm,
+  },
+
+  {
+    .name="-c", .desc="Do not link, only generate object files",
+    .bind=&flags.only_compile,
+  },
+
+  {
+    .name="--verbose", .desc="Shows internal invocations and their outputs",
+    .alias="-v",
+    .bind=&flags.verbose,
+  },
+
+  {
+    .name="fold-consts", .desc="Constant folding (not implemented yet)",
+    .bind=flag::Toggle{.set=&cfg.fold_consts},
+  },
+
+  {
+    .name="dce", .desc="Dead code elimination (not implemented yet)",
+    .bind=flag::Toggle{.set=&cfg.dce},
+  },
+
+  {
+    .name="register-alloc", .desc="Register allocation",
+    .bind=flag::Toggle{.set=&cfg.register_alloc},
+  },
+
+  {
+    .name="merge-strings", .desc="String merging/interning",
+    .alias="intern-strings",
+    .bind=flag::Toggle{.set=&cfg.merge_strings},
+  },
+
+  {
+    .name="--help", .desc="Print this help message", .alias="-h",
+    .bind=&flags.help,
+  },
 }};
 
 constexpr auto targets = std::to_array<std::string_view>({
@@ -73,61 +146,15 @@ constexpr auto target_specs = []() consteval {
   return specs;
 }();
 
-std::optional<size_t> find_target(std::string_view target)
-{
-  for (size_t i = 0; const auto &t : targets) {
-    if (t == target) return i;
-    i++;
-  }
-  return std::nullopt;
-}
-
-std::unique_ptr<Codegen> make_codegen(const CompilerConfig &cfg, const Target &t, Assembler assembler, const ir::Module &mod, const ir::Scope &s)
-{
-  std::unique_ptr<as::Dialect> dialect;
-  switch (assembler) {
-  case Assembler::Fasm: dialect = std::make_unique<as::Fasm>(t.os); break;
-  case Assembler::None: case Assembler::Count: return nullptr;
-  }
-
-  switch (t.arch) {
-  case Arch::X86_64: return std::make_unique<x86_64::Codegen>(cfg, mod, s, t, std::move(dialect));
-  case Arch::AARCH64: todo("aarch64 is not supported");
-  case Arch::None: case Arch::Count: return nullptr;
-  }
-
-  return nullptr;
-}
-
-void list_targets(FILE *f = stdout)
-{
-  println(f, "Available targets:");
-  for (const auto &t : targets) {
-    print(f, "    {}", t);
-    if (t == DEFAULT_TARGET) print(f, " (default)");
-    println(f, "");
-  }
-  println("");
-}
-
-std::string &replace_extension(std::string &str, std::string_view ext)
-{
-  auto dot = str.find_last_of('.');
-  if (dot == std::string::npos) return str;
-  if (dot < str.size() - 1) str.erase(dot + 1);
-  str += ext;
-  return str;
-}
-
-const char *os_obj_ext(Os os)
+constexpr std::string_view os_obj_ext(Os os)
 {
   switch (os) {
-  case Os::Linux:   return "o"; break;
-  case Os::Windows: return "obj"; break;
-  case Os::Darwin:  todo();
-  case Os::Count: case Os::None: unreachable();
+  case Os::Linux:   return "o";
+  case Os::Windows: return "obj";
+  case Os::Darwin:  return "o";
+  default: break;
   }
-  return nullptr;
+  return "<unknown>";
 }
 
 namespace fs = std::filesystem;
@@ -146,47 +173,48 @@ int main(int argc, char **argv)
   std::error_code ec;
   program_name = flag::shift(argc, argv);
   std::vector<File> input_files;
-  flag::Map flags;
 
   {
     flag::Parser p{tbl};
     while (p.next(argc, argv)) {
-      const auto &v = p.current;
+      auto c = p.current;
       if (p.error != flag::Error::None) {
-        if (v.name == "--target") {
+        if (c == "--target") {
           list_targets(stderr);
           panic("--target requires a target value!");
         } else {
           usage(stderr);
+          log_err("ERROR: {}: {}", c, p.error);
           panic();
         }
       }
-      if (v.kind() == flag::Kind::None) {
-        auto fres = read_entire_file(v.name.data());
+
+      if (p.positional) {
+        // Dangerous because std::string_view doesn't guarantee null termination
+        // but since it's coming from argv, and every element in argv is null terminated, this is fine
+        auto fres = read_entire_file(c.data());
         if (fres) {
           input_files.push_back(std::move(*fres));
-        } else panic("could not find file: {}", v.name);
+        } else panic("could not find file: {}", c);
       }
-      flags[v.name] = v;
     }
   }
 
-  if (flags.contains("--help")) {
+  if (flags.help) {
     usage();
     return 0;
   }
 
-  if (flags.contains("--list-targets")) {
+  if (flags.list_targets) {
     list_targets();
     return 0;
   }
 
   // Extract target
-  auto target_str = flags.get("--target", DEFAULT_TARGET);
-  auto idx = find_target(target_str);
+  auto idx = find_target(flags.target);
   if (!idx) {
     list_targets(stderr);
-    panic("target not found: '{}'", target_str);
+    panic("target not found: '{}'", flags.target);
   }
   const auto &[target, assembler] = target_specs[*idx];
 
@@ -194,24 +222,13 @@ int main(int argc, char **argv)
     panic("no input files");
   }
 
-  bool verbose = flags.get("--verbose", false);
-
-  CompilerConfig cfg = {
-    .fold_consts    = flags.get("fold-consts",     true),
-    .merge_strings  = flags.get("merge-strings",   false),
-    .register_alloc = flags.get("register-alloc",  true),
-    .dce            = flags.get("elide-dead-code", false),
-  };
-
   // Main loop of each file
   int ret = 0;
-  bool dump_asm = flags.contains("-S");
-  bool only_com = flags.contains("-c");
 
   bool link = true;
   std::vector<std::string> objs{};
   defer {
-    if (!only_com)
+    if (!flags.only_compile)
       for (const auto &o : objs) fs::remove(o, ec);
   };
 
@@ -227,7 +244,7 @@ int main(int argc, char **argv)
     ast::Program program = parser.parse_program();
     if (f.nerr != 0) { ret = 1; continue; }
 
-    if (flags.contains("--dump-ast")) {
+    if (flags.dump_ast) {
       replace_extension(f.name, "ast");
 
       std::string result{};
@@ -244,7 +261,7 @@ int main(int argc, char **argv)
     const auto &[module, gscope] = irg.generate(program);
     if (f.nerr != 0) { ret = 1; continue; }
 
-    if (flags.contains("--emit-ir")) {
+    if (flags.emit_ir) {
       replace_extension(f.name, "ir");
       if (!write_entire_file(f.name, module.to_string())) {
         panic("could not write entire file: {}", f.name);
@@ -262,12 +279,12 @@ int main(int argc, char **argv)
       panic("could not write entire file: {}", f.name);
     }
 
-    if (dump_asm) continue;
+    if (flags.emit_asm) continue;
 
     bool con = false;
     switch (assembler) {
     case Assembler::Fasm: {
-      if (!invoke_backend("fasm", {f.name}, verbose, !verbose)) { ret = 1; con = true; }
+      if (!invoke_backend("fasm", {f.name}, flags.verbose, !flags.verbose)) { ret = 1; con = true; }
     } break;
     case Assembler::Count: case Assembler::None: break;
     }
@@ -281,9 +298,10 @@ int main(int argc, char **argv)
   if (ret != 0) return ret;
 
   // Linking
-  if (!dump_asm && !only_com && link) {
+  if (!flags.emit_asm && !flags.only_compile && link) {
     std::vector<std::string> link_cmd{};
-    auto output_file = flags.get("--output", default_output(target.os));
+
+    if (!flags.output_file) flags.output_file = default_output(target.os);
     auto [bin, info, flavor] = linker::find(target.os, target.arch);
 
     switch (flavor) {
@@ -306,8 +324,8 @@ int main(int argc, char **argv)
     } break;
     }
 
-    linker::output(flavor, output_file, link_cmd);
-    if (!invoke_linker(bin, link_cmd, verbose)) return 1;
+    linker::output(flavor, *flags.output_file, link_cmd);
+    if (!invoke_linker(bin, link_cmd, flags.verbose)) return 1;
   }
 
   return ret;
@@ -457,4 +475,50 @@ void dumper(const ast::Node *n, std::string &out, int depth)
     [&](const ast::Char &c)   { format_append(out, "Char 0x{:x}\n", c.value); },
     [&](const ast::String &s) { format_append(out, "String \"{}\"\n", s.value); }
   );
+}
+
+std::optional<size_t> find_target(std::string_view target)
+{
+  for (size_t i = 0; const auto &t : targets) {
+    if (t == target) return i;
+    i++;
+  }
+  return std::nullopt;
+}
+
+std::unique_ptr<Codegen> make_codegen(const CompilerConfig &cfg, const Target &t, Assembler assembler, const ir::Module &mod, const ir::Scope &s)
+{
+  std::unique_ptr<as::Dialect> dialect;
+  switch (assembler) {
+  case Assembler::Fasm: dialect = std::make_unique<as::Fasm>(t.os); break;
+  case Assembler::None: case Assembler::Count: return nullptr;
+  }
+
+  switch (t.arch) {
+  case Arch::X86_64: return std::make_unique<x86_64::Codegen>(cfg, mod, s, t, std::move(dialect));
+  case Arch::AARCH64: todo("aarch64 is not supported");
+  case Arch::None: case Arch::Count: return nullptr;
+  }
+
+  return nullptr;
+}
+
+void list_targets(FILE *f)
+{
+  println(f, "Available targets:");
+  for (const auto &t : targets) {
+    print(f, "    {}", t);
+    if (t == DEFAULT_TARGET) print(f, " (default)");
+    println(f, "");
+  }
+  println("");
+}
+
+std::string &replace_extension(std::string &str, std::string_view ext)
+{
+  auto dot = str.find_last_of('.');
+  if (dot == std::string::npos) return str;
+  if (dot < str.size() - 1) str.erase(dot + 1);
+  str += ext;
+  return str;
 }

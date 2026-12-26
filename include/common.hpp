@@ -178,7 +178,7 @@ constexpr auto BASH_GREEN = "\x1b[0;32m";
 template <typename... Args>
 inline void log_err(std::format_string<Args...> fmt, Args &&... args)
 {
-  eprint("{} ERROR: {}", BASH_RED, BASH_RESET);
+  eprint("{}ERROR: {}", BASH_RED, BASH_RESET);
   eprintln(fmt, std::forward<Args>(args)...);
 }
 

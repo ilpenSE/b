@@ -2,7 +2,7 @@
  * @file flag.hpp
  * @brief Immediate-mode CLI flag parser for >=C++20
  * @author ilpeN
- * @version 2.0
+ * @version 2.1
  *
  * Usage:
  * @code
@@ -12,39 +12,44 @@
  * using flag::detail::println;
  * using flag::detail::eprintln;
  *
+ * bool help;
+ * std::optional<int> foo;
+ * std::string_view bar = "this is default bar";
+ *
  * // This table is checked at compile-time if any redefinition happened or not
  * constexpr flag::Table commands{{
- *   {.name="--help", .desc="Print this help message", .alias="-h"},
- *   {.name="--foo",  .desc="Foo", .alias="-f", .kind=flag::Kind::Int},
- *   {.name="--bar",  .desc="Bar", .alias="-b", .kind=flag::Kind::Str},
+ *   {.name="--help", .desc="Print help message", .alias="-h", .bind=&help},
+ *   {.name="--foo",  .desc="Foo", .alias="-f", .bind=&foo},
+ *   {.name="--bar",  .desc="Bar", .alias="-b", .bind=&bar},
  * }};
  *
  * int main(int argc, char **argv) {
- *   flag::Map flags;
  *   const char *program_name = flag::shift(argc, argv);
  *   {
  *     flag::Parser p{commands};
  *     while (p.next(argc, argv)) { // Poll an arg
- *       flag::Value &val = p.current;
+ *       auto c = p.current;
  *       if (p.error != flag::Error::None) { // Check error
- *         eprintln("ERROR: {}: {}", val.name, p.error); // Report error
+ *         eprintln("ERROR: {}: {}", c, p.error); // Report error
  *         return 1;
  *       }
- *       flags[val.name] = val; // Push it to flags hash map
  *     }
  *   }
  *
  *   // Checking if --help is present
- *   if (flags.contains("--help")) {
+ *   if (help) {
  *     commands.usage(program_name);
  *     return 0;
  *   }
  *
- *   // Helper for looking up from unordered_map, it uses find() from STL
- *   if (auto v = flags.get<int>("--foo"); v) {
- *     // Use unwrap here because checking integer for --foo is already handled in parser
- *     println("foo: {}", *v);
- *   } // I can put else here and make --foo mandatory
+ *   if (foo) {
+ *     println("foo: {}", *foo);
+ *   } else {
+ *     eprintln("ERROR: foo is required");
+ *     return 1;
+ *   }
+ *
+ *   println("bar: \"x{}\"", bar);
  * }
  * @endcode
  *
@@ -62,25 +67,124 @@
 #include <charconv>
 #include <array>
 #include <format>
-#include <unordered_map>
 
-// For is_colored_tty()
+// When this macro defined, is_colored_tty() only checks
+// NO_COLOR env variable and doesn't call OS API
+// Btw, it checks NO_COLOR env var no matter this macro defined or not
+#ifndef FLAG_NO_TTY_CHECK
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
-#endif
+#endif // WIN32_LEAN_AND_MEAN
 #ifndef NOMINMAX
 #define NOMINMAX
-#endif
+#endif // NOMINMAX
 #include <windows.h>
 #include <io.h>
-#else
+#else // POSIX
 #include <unistd.h>
-#endif
+#endif // _WIN32
+#endif // FLAG_NO_TTY_CHECK
+
+namespace flag {
+
+// You can change these if you want
+static constexpr std::string_view
+  toggle_prefix = "-f",
+  toggle_no     = "no-";
+// -ffoo, -fno-foo
+
+/** Pops an element from argv, returns nullptr if argv is empty */
+inline const char *shift(int &argc, char **&argv)
+{ return argc == 0 ? nullptr : (argc--, *argv++); }
+
+/**
+ * @brief Check if @p f supports ANSI bash escape codes
+ * @note On Windows this also enables virtual terminal processing on the console.
+ * @param f FILE * to terminal/console file descriptor
+*/
+inline bool is_colored_tty(FILE *f = stdout) {
+  // https://no-color.org
+  const char *no_color = std::getenv("NO_COLOR");
+  if (no_color && *no_color) return false;
+
+#ifdef FLAG_NO_TTY_CHECK
+  return true;
+#else
+#ifdef _WIN32
+  int fd = _fileno(f);
+  if (fd < 0) return false;
+  intptr_t ih = _get_osfhandle(fd);
+  if (ih == -1 || ih == -2) return false;
+  HANDLE h = reinterpret_cast<HANDLE>(ih);
+
+  DWORD mode;
+  if (!GetConsoleMode(h, &mode)) return false;
+  return SetConsoleMode(h, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING) != 0;
+#else // POSIX
+  return isatty(fileno(f));
+#endif // _WIN32
+#endif // FLAG_NO_TTY_CHECK
+}
+
+using Loc = std::source_location;
+
+/**
+ * @brief Library's error code enumeration. Parser::next() reports errors with this enum.
+*/
+enum class Error {
+  None = 0, NoValueProvided, UnrecognizedOption, InvalidValue,
+  // Maybe shorten them like this: None, NoVal, UnOpt
+  // But this is unreadable but at the same time, user usually
+  // only refers to None in code and we have to_string method
+  // to convert this enum to human-readable text when printing.
+};
+
+/**
+ * @brief Convert Error enum @p e to std::string_view
+ * @note std::formatter specialization for Error is defined,
+ * so you can use Error enum directly in format string
+*/
+constexpr std::string_view to_string(Error e)
+{
+  switch (e) {
+  case Error::None:               return "<no error>";
+  case Error::NoValueProvided:    return "no value provided";
+  case Error::UnrecognizedOption: return "unrecognized option";
+  case Error::InvalidValue:       return "invalid value";
+  }
+  return "<unknown>";
+}
+
+/**
+ * @brief Toggle (fka Directive) type of flag, -fNAME sets true, -fno-NAME sets false
+ * It can accept integer or string value
+*/
+struct Toggle {
+  bool *set = nullptr;
+  std::variant<std::monostate,
+    int *, std::string_view *,
+    std::optional<int> *, std::optional<std::string_view> *> value;
+};
+
+/**
+ * @brief The type/kind of bound variable and storage
+*/
+using Bind = std::variant<
+  bool *, // Will set true if flag is provided
+
+  // Will set value of flag, if flag is not provided, it's not set
+  int *, std::string_view *,
+
+  // Will set value of flag if present, std::nullopt if flag isn't present
+  std::optional<int> *, std::optional<std::string_view> *,
+  Toggle
+>;
 
 /** Implementation detail */
-namespace flag::detail {
+namespace detail {
 
+// Joins several compile-time string views into one single string literal and creates string view out of it
 template <const std::string_view &...Parts>
 struct join_strings {
   static constexpr auto storage = []{
@@ -136,108 +240,49 @@ constexpr std::string_view BASH_RESET = "\x1b[0m";
 constexpr std::string_view BASH_GREEN = "\x1b[0;32m";
 constexpr std::string_view BASH_LABEL = "\x1b[38;2;150;166;200m";
 
-} // namespace flag::detail
+static constexpr std::string_view toggle_no_prefix =
+  join_strings<toggle_prefix, toggle_no>::value; // -fno-
 
-namespace flag {
+struct Spelling {
+  std::string_view prefix, body;
 
-/** Pops an element from argv, returns nullptr if argv is empty */
-inline const char *shift(int &argc, char **&argv)
-{ return argc == 0 ? nullptr : (argc--, *argv++); }
-
-/**
- * @brief Check if @p f supports ANSI bash escape codes
- * @note On Windows this also enables virtual terminal processing on the console.
- * @param f FILE * to terminal/console file descriptor
-*/
-inline bool is_colored_tty(FILE *f = stdout) {
-  // https://no-color.org
-  const char *no_color = std::getenv("NO_COLOR");
-  if (no_color && *no_color) return false;
-
-#ifdef _WIN32
-  int fd = _fileno(f);
-  if (fd < 0) return false;
-  intptr_t ih = _get_osfhandle(fd);
-  if (ih == -1 || ih == -2) return false;
-  HANDLE h = reinterpret_cast<HANDLE>(ih);
-
-  DWORD mode;
-  if (!GetConsoleMode(h, &mode)) return false;
-  return SetConsoleMode(h, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING) != 0;
-#else
-  return isatty(fileno(f));
-#endif
-}
-
-/**
- * @brief Kind/type of an argument
-*/
-enum class Kind : uint8_t {
-  None = 0u,
-  Bool, /**< Doesn't have value, providing it in CLI is enough. */
-  Str, Int, /**< Requires a value. */
-  Directive, /**< Value is optional. */
-};
-
-// Order should be exactly same order as Kind enum
-// This may be error-prone to library developer(s).
-using DirectivePair = std::pair<bool, std::string_view>;
-using Data = std::variant<std::monostate, bool, std::string_view, int, DirectivePair>;
-
-/**
- * @brief Parsed CLI arg's value structure.
-*/
-struct Value {
-  std::string_view name; /**< Resolved name. */
-  Data as; /**< Data of arg's value depending on kind. */
-
-  /** Calculator for kind depending on the data. */
-  Kind kind() const { return static_cast<Kind>(as.index()); }
-
-  /** Unwrap/getters for data ones end with _or have default fallback value. */
-  template <class T>
-  T unwrap_or(T fallback) const {
-    const T *p = std::get_if<T>(&as);
-    return p ? fallback : *p;
+  constexpr size_t size() const {
+    return prefix.size() + body.size();
   }
 
-  template <class T>
-  T unwrap() const { return std::get<T>(as); }
-
-  template <class T>
-  T get_or(T fallback) const { return unwrap_or<T>(fallback); }
-
-  template <class T>
-  T get() const { return unwrap<T>(); }
-};
-
-/**
- * @brief Library's error code enumeration. Parser::next() reports errors with this enum.
-*/
-enum class Error {
-  None = 0, NoValueProvided, UnrecognizedOption, InvalidValue,
-  // Maybe shorten them like this: None, NoVal, UnOpt
-  // But this is unreadable but at the same time, user usually
-  // only refers to None in code and we have to_string method
-  // to convert this enum to human-readable text when printing.
-};
-
-using Loc = std::source_location;
-
-/**
- * @brief Convert Error enum @p e to std::string_view
- * @note std::formatter specialization for Error is defined,
- * so you can use Error enum directly in format string
-*/
-constexpr std::string_view to_string(Error e)
-{
-  switch (e) {
-  case Error::None:               return "<no error>";
-  case Error::NoValueProvided:    return "no value provided";
-  case Error::UnrecognizedOption: return "unrecognized option";
-  case Error::InvalidValue:       return "invalid value";
+  constexpr char at(size_t i) const {
+    return i < prefix.size() ? prefix[i] : body[i - prefix.size()];
   }
-}
+
+  constexpr bool operator==(const Spelling &other) const {
+    if (size() != other.size()) return false;
+    for (size_t i = 0; i < size(); i++) {
+      if (at(i) != other.at(i)) return false;
+    }
+    return true;
+  }
+
+  constexpr bool operator!=(const Spelling &other) const {
+    return !(*this == other);
+  }
+
+  static Spelling make(std::string_view arg) {
+    static constexpr std::string_view possible_prefixes[] = {
+      toggle_prefix, detail::toggle_no_prefix
+    };
+
+    for (auto pp : possible_prefixes) {
+      if (arg.starts_with(pp)) {
+        arg.remove_prefix(pp.size());
+        return {.prefix=pp, .body=arg};
+      }
+    }
+
+    return {.body=arg};
+  }
+};
+
+} // namespace detail
 
 /**
  * @brief Specification of a flag.
@@ -247,11 +292,22 @@ struct Spec {
   std::string_view name; /**< Name should be exact match for flag (you have to write '--' or '-' if you want short/long options) */
   std::string_view desc{}; /**< Description of the flag */
   std::string_view alias{}; /**< Alias to this flag */
-  Kind kind = Kind::Bool; /**< Kind of flag @see Kind enum */
+  Bind bind; /**< Variable to bind the value/state of flag */
+
   Loc defined_at = Loc::current(); /**< Location where this flag is defined at source code */
 
-  bool takes_value() const {
-    return kind == Kind::Int || kind == Kind::Str || kind == Kind::Directive;
+  constexpr bool is_toggle() const { return std::holds_alternative<Toggle>(bind); }
+  constexpr bool is_switch() const { return std::holds_alternative<bool *>(bind); }
+
+  constexpr std::array<detail::Spelling, 4> spellings() const
+  {
+    if (!is_toggle()) return {{
+      {"", name}, {"", alias}, {}, {}
+    }};
+    return {{
+      {toggle_prefix, name}, {detail::toggle_no_prefix, name},
+      {toggle_prefix, alias}, {detail::toggle_no_prefix, alias}
+    }};
   }
 };
 
@@ -262,7 +318,7 @@ struct Spec {
  * If a flag is redefined, it throws an error at compile-time
  * @code
  * constexpr flag::Table tbl{{
- *   {.name="--help", .desc="Print this help message", .alias="-h"},
+ *   {.name="--help", .desc="Print this help message", .alias="-h", .bind=&help},
  *   // so on...
  * }};
  * @endcode
@@ -271,21 +327,48 @@ template <std::size_t N>
 struct Table {
   std::array<Spec, N> specs;
 
-  // To have more readable diagnostics at compiler error
-  // yet, only clang shows this lines, gcc shits itself
-  constexpr void check_unique(std::string_view name, std::string_view previous,
-                              unsigned redefined_line, unsigned previous_line) {
-    if (name == previous) throw "flag redefinition";
-  }
-
-  // TODO: Check if an alias points to existing command and process directives with other kinds more correctly.
   consteval Table(const Spec (&s)[N]) {
     for (size_t i = 0; i < N; i++) specs[i] = s[i];
 
     for (size_t i = 0; i < N; i++) {
-      for (size_t j = i + 1; j < N; j++) {
-        check_unique(specs[i].name, specs[j].name,
-                     specs[i].defined_at.line(), specs[j].defined_at.line());
+      check_spec(specs[i]);
+      for (size_t j = i + 1; j < N; j++) check_collision(specs[i], specs[j]);
+    }
+  }
+
+  static consteval void check_name(std::string_view n, bool toggle)
+  {
+    if (n.find('=') != n.npos) throw "Flag name or alias should NOT contain '='";
+
+    if (toggle) {
+      if (n.starts_with('-')) throw "Toggle name or alias should NOT start with '-'";
+    } else {
+      if (!n.starts_with('-')) throw "Flag name or alias must start with '-'";
+      if (n == "-" || n == "--") throw "'-' and '--' are reserved";
+    }
+  }
+
+  static consteval void check_spec(const Spec &s)
+  {
+    if (s.name.empty()) throw "Flag name is empty!";
+    check_name(s.name, s.is_toggle());
+    if (!s.alias.empty()) check_name(s.alias, s.is_toggle());
+    if (s.name == s.alias) throw "Flag's name and alias literally same";
+
+    const bool null = std::visit([&](auto b) {
+      if constexpr (std::same_as<decltype(b), Toggle>) return b.set == nullptr;
+      else return b == nullptr;
+    }, s.bind);
+
+    if (null) throw "Flag is NOT bound to a variable!";
+  }
+
+  static consteval void check_collision(const Spec &l, const Spec &r)
+  {
+    for (const auto &ls : l.spellings()) {
+      for (const auto &rs : r.spellings()) {
+        if (!ls.body.empty() && !rs.body.empty() && ls == rs)
+          throw "Two flags have same spelling (name, alias or toggle (-f/-fno) form)";
       }
     }
   }
@@ -302,7 +385,9 @@ struct Table {
   void usage(const char *prog, std::string_view usage_str, FILE *f = stdout) const
   {
     constexpr size_t offset = 0; // table offset from left
-    constexpr std::string_view prefix = "-f[no-]";
+    static constexpr std::string_view obracket = "[", cbracket = "]";
+    constexpr std::string_view prefix =
+      detail::join_strings<toggle_prefix, obracket, toggle_no, cbracket>::value;
 
     bool colored_tty = is_colored_tty(f);
     auto clr_lbl = colored_tty ? detail::BASH_LABEL : "";
@@ -317,16 +402,16 @@ struct Table {
       struct {
         std::string_view prefix;
         size_t alias_sz, name_sz, desc_sz;
-        bool is_dir;
+        bool is_togg;
       } r = {
         .prefix   = "",
         .alias_sz = s.alias.size(),
         .name_sz  = s.name.size(),
         .desc_sz  = s.desc.size(),
-        .is_dir   = s.kind == Kind::Directive,
+        .is_togg  = s.is_toggle(),
       };
 
-      if (r.is_dir) {
+      if (r.is_togg) {
         r.prefix = prefix;
         if (r.alias_sz > 0) r.alias_sz += prefix.size();
         r.name_sz += prefix.size();
@@ -398,11 +483,11 @@ class Parser {
 public:
   // Instead of getters, we directly made'em public
 
-  /**
-   * @brief Current cursor of next(), it can be used while parsing
-   * @see next() and example at the beginning of the header
-   */
-  Value current{};
+  /** Current flag name, or the argument itself if positional / unrecognized */
+  std::string_view current{};
+
+  /** True if current is a positional argument */
+  bool positional = false;
 
   /**
    * @brief Error cursor of next(), similar to errno in libc.
@@ -444,21 +529,23 @@ public:
    */
   bool next(int &argc, char **&argv) {
     error = {};
+    positional = false;
 
     const char *argp = shift(argc, argv);
     if (!argp) return false; // end case
     std::string_view arg = argp;
 
-    // Skip '--' or '-' (positional args)
-    if (arg == "--" || arg == "-") {
+    // every arg after '--' is positional
+    if (!m_flags_done && arg == "--") {
+      m_flags_done = true;
       return next(argc, argv);
     }
 
-    current.name = arg;
+    current = arg;
 
-    // positional arg
-    if (!arg.starts_with('-')) {
-      current.as = std::monostate{};
+    // args without prefix '-' or everything after '-' is positional
+    if (m_flags_done || arg == "-" || !arg.starts_with('-')) {
+      positional = true;
       return true;
     }
 
@@ -468,110 +555,89 @@ public:
       if (eq != arg.size() - 1) inline_val = arg.substr(eq + 1);
       arg = arg.substr(0, eq);
       has_inline = true;
+      current = arg; // current is just normalized form
     }
 
-    const Spec *s;
-    bool is_directive = false;
-    bool enabled = true;
-
-    if (arg.starts_with("-f")) {
-      auto chopped = arg.substr(2);
-      if (chopped.starts_with("no-")) {
-        enabled = false;
-        chopped.remove_prefix(3);
-      }
-      s = find(chopped);
-      is_directive = s && s->kind == Kind::Directive;
-    }
-
-    if (!is_directive) {
-      s = find(arg);
-      if (s && s->kind == Kind::Directive) s = nullptr;
-    }
-
+    const auto [s, sp_idx] = find(arg);
     if (!s) {
-      if (arg.starts_with('-')) error = Error::UnrecognizedOption;
+      error = Error::UnrecognizedOption;
       return true;
     }
 
-    // alias, current.name should contain resolved name
-    current.name = s->name;
+    bool takes_value = false;
+    bool value_required = true;
+    if (auto *t = std::get_if<Toggle>(&s->bind); t) {
+      *t->set = sp_idx % 2 == 0; // even: -f, odd: -fno-
+      takes_value = !std::holds_alternative<std::monostate>(t->value);
+      value_required = false;
+    } else {
+      takes_value = !s->is_switch();
+    }
 
-    std::string_view value = "bogus";
-    if (s->takes_value()) {
+    std::optional<std::string_view> value = std::nullopt;
+    if (takes_value) {
       if (has_inline) {
-        if (!inline_val) {
+        if (!inline_val && value_required) {
           error = Error::NoValueProvided;
           return true;
         }
-        value = *inline_val;
+        if (inline_val) value = *inline_val;
       } else {
         const char *valp = shift(argc, argv);
-        if (!valp) {
+        if (!valp && value_required) {
           error = Error::NoValueProvided;
           return true;
         }
-        value = valp;
+        if (valp) value = valp;
       }
     }
 
-    switch (s->kind) {
-    case Kind::Bool: current.as = true; break;
-    case Kind::Str:  current.as = value; break;
-    case Kind::Int:  {
-      const char *end = value.data() + value.size();
-      int out;
-      auto [ptr, ec] = std::from_chars(value.data(), end, out);
-      if (ec != std::errc{} || ptr != end) {
-        error = Error::InvalidValue;
-        return true;
-      }
-      current.as = out;
-    } break;
-    case Kind::Directive: {
-      current.as = DirectivePair{enabled, value};
-    } break;
-    case Kind::None: current.as = std::monostate{}; break;
+    if (!takes_value && has_inline) {
+      error = Error::InvalidValue;
+      return true;
     }
+
+    auto handle_value = [&](auto &variant) {
+      std::visit([&](auto b) -> void {
+        using B = decltype(b);
+        if constexpr (std::same_as<B, int *> ||
+          std::same_as<B, std::optional<int> *>) {
+          if (!value) return;
+          const char *end = value->data() + value->size();
+          int out;
+          auto [ptr, ec] = std::from_chars(value->data(), end, out);
+          if (ec != std::errc{} || ptr != end) {
+            error = Error::InvalidValue;
+          } else *b = out;
+        } else if constexpr (std::same_as<B, std::string_view *> ||
+          std::same_as<B, std::optional<std::string_view> *>) {
+          if (value) *b = *value;
+        } else if constexpr (std::same_as<B, bool *>) {
+          *b = true;
+        }
+      }, variant);
+    };
+
+    if (auto *it = std::get_if<Toggle>(&s->bind)) handle_value(it->value);
+    else handle_value(s->bind);
 
     return true;
   }
 
 private:
   std::array<Spec, N> m_specs;
+  bool m_flags_done = false;
 
-  constexpr const Spec *find(std::string_view name) const {
+  constexpr std::pair<const Spec *, size_t> find(std::string_view name) const {
+    // arg = -fbaz, -fno-baz, --bar
     for (const Spec &s : m_specs) {
-      if (s.name == name || (!s.alias.empty() && name == s.alias)) return &s;
+      auto forms = s.spellings();
+      for (size_t i = 0; i < forms.size(); i++) {
+        if (forms[i].body.empty() || forms[i] != detail::Spelling::make(name)) continue;
+        return {&s, i};
+      }
     }
-    return nullptr;
-  }
-};
-
-using MapType = std::unordered_map<std::string_view, Value>;
-
-struct Map : MapType {
-  using MapType::MapType;
-
-  auto *lookup(std::string_view key) const {
-    auto it = find(key);
-    return it != end() ? &it->second : nullptr;
-  }
-
-  template <class T>
-  using value_t = std::conditional_t<
-    std::convertible_to<T, std::string_view>, std::string_view, T>;
-
-  template <class T>
-  std::optional<T> get(std::string_view key) const {
-    auto *it = lookup(key);
-    if (!it) return std::nullopt;
-    return it->template unwrap<T>();
-  }
-
-  template <class T>
-  value_t<T> get(std::string_view key, T fallback) const {
-    return get<value_t<T>>(key).value_or(fallback);
+    return {};
   }
 };
 
