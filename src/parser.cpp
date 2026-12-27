@@ -1,6 +1,44 @@
 #include "parser.hpp"
 #include <unordered_map>
 
+namespace {
+
+static std::optional<int64_t> eval_unary(TokenType op, int64_t a)
+{
+  switch (op) {
+  case TokenType::Minus: return -a;
+  case TokenType::Not: return !a;
+  default: return std::nullopt;
+  }
+}
+
+static std::optional<int64_t> eval_binop(TokenType op, int64_t a, int64_t b)
+{
+  uint64_t x = a, y = b;
+  switch (op) {
+  case TokenType::Plus:        return x + y;
+  case TokenType::Minus:       return x - y;
+  case TokenType::Asterisk:    return x * y;
+  case TokenType::Slash:
+  case TokenType::Mod:
+    if (b == 0 || (a == INT64_MIN && b == -1)) return std::nullopt;
+    return op == TokenType::Slash ? a / b : a % b;
+  case TokenType::Shl:         return y < 64 ? x << y : 0;
+  case TokenType::Shr:         return y < 64 ? x >> y : 0;
+  case TokenType::LessThan:    return a < b;
+  case TokenType::LessEq:      return a <= b;
+  case TokenType::GreaterThan: return a > b;
+  case TokenType::GreaterEq:   return a >= b;
+  case TokenType::EqEq:        return a == b;
+  case TokenType::NotEq:       return a != b;
+  case TokenType::Ampersand:   return a & b;
+  case TokenType::Pipe:        return a | b;
+  default:                     return std::nullopt;
+  }
+}
+
+} // namespace
+
 ast::Program Parser::parse_program()
 {
   ast::Program prog{};
@@ -310,7 +348,7 @@ ast::Node *Parser::parse_atom()
     int64_t value = 0;
     auto [ptr, ec] = std::from_chars(sv.data(), sv.data() + sv.size(), value, is_octal ? 8 : 10);
     if (ec != std::errc{} || ptr != sv.data() + sv.size()) {
-      diag_error("invalid number");
+      diag_error("invalid integer, B only support decimals or octals");
     }
     return node(ast::Number{value}, saved_loc);
   }
@@ -343,96 +381,17 @@ ast::Node *Parser::parse_binary(int min_prec)
     ast::Node *rhs = parse_binary(prec + 1);
     if (!rhs) return nullptr;
 
-    auto *r = node(ast::BinOp{op, lhs, rhs}, op_loc);
-    auto *c = fold_const(r);
-    if (c) lhs = c;
-    else lhs = r;
+    if (lhs->is_const() && rhs->is_const()) {
+      if (auto r = eval_binop(op, lhs->get_const(), rhs->get_const())) {
+        lhs = node(ast::Number{*r}, op_loc);
+        continue;
+      }
+    }
+
+    lhs = node(ast::BinOp{op, lhs, rhs}, op_loc);
   }
+
   return lhs;
-}
-
-ast::Node *Parser::fold_const(ast::Node *n)
-{
-  if (holds_one_of<ast::Char, ast::Number>(*n)) return n;
-
-  if (auto *v = std::get_if<ast::BinOp>(n)) {
-    if (!v->lhs->is_const() || !v->rhs->is_const()) return nullptr;
-    ast::Char   *lc = std::get_if<ast::Char>(v->lhs);
-    ast::Number *ln = std::get_if<ast::Number>(v->lhs);
-
-    ast::Char   *rc = std::get_if<ast::Char>(v->rhs);
-    ast::Number *rn = std::get_if<ast::Number>(v->rhs);
-
-    auto fold_binop = [&]<class T>(T l, T r) -> T {
-      switch (v->op) {
-      case TokenType::Asterisk:    return l * r;
-      case TokenType::Slash: {
-        if (r == 0) {
-          diag_warning({.loc=n->loc}, "division by zero is undefined behavior");
-          throw;
-          //return std::nullopt; // don't fold, give it to runtime to crash
-        }
-        return l / r;
-      };
-      case TokenType::Mod:         return l % r;
-      case TokenType::Plus:        return l + r;
-      case TokenType::Minus:       return l - r;
-      case TokenType::Shl:         return l << (r & 63);
-      case TokenType::Shr:         return l >> (r & 63);
-      case TokenType::LessThan:    return l < r;
-      case TokenType::LessEq:      return l <= r;
-      case TokenType::GreaterThan: return l > r;
-      case TokenType::GreaterEq:   return l >= r;
-      case TokenType::EqEq:        return l == r;
-      case TokenType::NotEq:       return l != r;
-      case TokenType::Ampersand:   return l & r;
-      case TokenType::Pipe:        return l | r;
-      default: break;
-      }
-      throw;
-    };
-
-    try {
-      if (lc) {
-        uint64_t l = lc->value, r;
-        if (rc) r = rc->value;
-        else r = rn->value;
-        return node(ast::Char{fold_binop(l, r)}, n->loc);
-      } else {
-        int64_t l = ln->value, r;
-        if (rc) r = rc->value;
-        else r = rn->value;
-        return node(ast::Number{fold_binop(l, r)}, n->loc);
-      }
-    } catch (...) {
-      return nullptr;
-    }
-
-    return nullptr;
-  }
-
-  if (auto *v = std::get_if<ast::Unary>(n)) {
-    if (!v->operand->is_const()) return nullptr;
-    ast::Char   *oc = std::get_if<ast::Char>(v->operand);
-    ast::Number *on = std::get_if<ast::Number>(v->operand);
-
-    auto fold_unary = [&]<class T>(T val) -> T {
-      switch (v->op) {
-      case TokenType::Minus: return ~val + 1;
-      case TokenType::Not: return !val;
-      default: unreachable();
-      }
-    };
-
-    if (oc) {
-      return node(ast::Char{fold_unary(oc->value)}, n->loc);
-    } else {
-      return node(ast::Number{fold_unary(on->value)}, n->loc);
-    }
-
-    return nullptr;
-  }
-  return nullptr;
 }
 
 ast::Node *Parser::parse_unary()
@@ -454,12 +413,12 @@ ast::Node *Parser::parse_unary()
       return node(ast::IncDec{.prefix=true, .op=op, .value=operand}, op_loc);
     }
 
-    auto *n = node(ast::Unary{.op=op, .operand=operand}, op_loc);
-    if (op == TokenType::Minus || op == TokenType::Not) {
-      auto *c = fold_const(n);
-      if (c) return c;
+    if (operand->is_const()) {
+      uint64_t a = operand->get_const();
+      int64_t r = *eval_unary(op, a); // Unary doesn't fail
+      return node(ast::Number{r}, op_loc);
     }
-    return n;
+    return node(ast::Unary{.op=op, .operand=operand}, op_loc);
   }
   case TokenType::Asterisk: {
     Location op_loc = m_tok.loc;
