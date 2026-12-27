@@ -424,8 +424,6 @@ class IR {
     auto condition = expr_operand(fn, cond);
     if (!condition) return;
 
-    // TODO: If condition is either Unary or Binary, inline it to ir::Br
-    // And codegen generates faster result
     emit_br(fn, *condition, then_b, else_case ? else_b : end_b);
 
     fn.set_block(then_b);

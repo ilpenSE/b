@@ -85,6 +85,7 @@ public:
   void gen_func_prolog(const ir::Function &fn) override;
   void gen_func_epilog() override;
   void emit_op(const ir::Function &fn, as::Label label, const ir::Op &op) override;
+  bool fuse_cmp_br(const ir::Op &a, const ir::Op &b) override;
 };
 
 } // namespace x86_64

@@ -40,8 +40,8 @@ protected:
   virtual void gen_func_epilog() = 0;
   virtual void emit_op(const ir::Function &fn, as::Label label, const ir::Op &op) = 0;
 
-//   bool is_unused(const ir::operand::Reg &r) const
-//   { return m_iv[r.idx].last == m_iv[r.idx].def; }
+  // Collapse Unary/Binary + Br
+  virtual bool fuse_cmp_br(const ir::Op &a, const ir::Op &b) = 0;
 
   std::vector<codegen::Interval> compute_intervals(const ir::Function &fn);
 

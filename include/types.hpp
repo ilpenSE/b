@@ -436,22 +436,15 @@ namespace x86_64 {
   X(Call, "call") \
   X(Neg, "neg") \
   X(Test, "test") \
-  X(Sete, "sete") \
-  X(Setne, "setne") \
-  X(Setl, "setl") \
-  X(Setle, "setle") \
-  X(Setg, "setg") \
-  X(Setge, "setge") \
+  X(Sete, "sete") X(Setne, "setne") \
+  X(Setl, "setl") X(Setle, "setle") X(Setg, "setg") X(Setge, "setge") \
   X(Movzx, "movzx") \
   X(Cqo, "cqo") \
-  X(And, "and") \
-  X(Or, "or") \
-  X(Shl, "shl") \
-  X(Shr, "shr") \
-  X(Xor, "xor") \
+  X(And, "and") X(Or, "or") X(Xor, "xor") \
+  X(Shl, "shl") X(Shr, "shr") \
   X(Cmp, "cmp") \
-  X(Jz, "jz") \
-  X(Jnz, "jnz") \
+  X(Jz, "jz") X(Jnz, "jnz") \
+  X(Je, "je") X(Jne, "jne") X(Jl, "jl") X(Jle, "jle") X(Jg, "jg") X(Jge, "jge") \
 
 enum class Instr {
 #define X(E, _) E,

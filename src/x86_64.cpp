@@ -1,4 +1,5 @@
 #include "x86_64.hpp"
+#include "ir.hpp"
 
 namespace x86_64 {
 
@@ -139,6 +140,43 @@ void Codegen::cmp(ir::BinOp op, const ir::Binary &b)
     emit(Instr::Movzx, sc ? m_abi->scratch2 : dst, Reg("al"));
   }
   if (sc) emit(Instr::Mov, dst, m_abi->scratch2);
+}
+
+bool Codegen::fuse_cmp_br(const ir::Op &a, const ir::Op &b)
+{
+  auto *br = std::get_if<ir::Br>(&b);
+  if (!br) return false;
+  auto *c = std::get_if<ir::operand::Reg>(&br->cond);
+  if (!c) return false;
+
+  if (auto *una = std::get_if<ir::Unary>(&a)) {
+    if (una->type != ir::UnaryOp::Not || c->idx != una->dst.idx) return false;
+    load(m_abi->scratch, make_operand(una->value));
+    emit(Instr::Cmp, m_abi->scratch, as::Imm{0});
+    emit(Instr::Je, make_operand(br->then_b));
+    emit(Instr::Jmp, make_operand(br->else_b));
+    return true;
+  }
+
+  auto *bin = std::get_if<ir::Binary>(&a);
+  if (!bin || c->idx != bin->dst.idx) return false;
+
+  Instr i;
+  switch (bin->type) {
+  case ir::BinOp::Eq:    i = Instr::Je;  break;
+  case ir::BinOp::NotEq: i = Instr::Jne; break;
+  case ir::BinOp::Lt:    i = Instr::Jl;  break;
+  case ir::BinOp::Le:    i = Instr::Jle; break;
+  case ir::BinOp::Gt:    i = Instr::Jg;  break;
+  case ir::BinOp::Ge:    i = Instr::Jge; break;
+  default: return false;
+  }
+
+  load(m_abi->scratch, make_operand(bin->lhs));
+  arith_scratch(Instr::Cmp, m_abi->scratch, make_operand(bin->rhs));
+  emit(i, make_operand(br->then_b));
+  emit(Instr::Jmp, make_operand(br->else_b));
+  return true;
 }
 
 // if rhs isn't constant, rhs >= 64 or rhs < 0

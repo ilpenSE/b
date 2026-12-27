@@ -37,7 +37,13 @@ std::string Codegen::generate()
       const auto &b = fn.blocks[i];
       as::Label lbl = {.idx=i};
       if (i != 0) m_dialect->label(lbl); // No need to generate entry block
-      for (const auto &op : b.ops) emit_op(fn, lbl, op);
+      for (size_t k = 0; k < b.ops.size(); k++) {
+        if (k + 1 < b.ops.size() && fuse_cmp_br(b.ops[k], b.ops[k + 1])) {
+          k++;
+          continue;
+        }
+        emit_op(fn, lbl, b.ops[k]);
+      }
     }
 
     nline();
