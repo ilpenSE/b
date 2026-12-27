@@ -39,9 +39,10 @@
 #endif
 
 struct CompilerConfig {
-  bool classic_compound_assignments;
+  bool c_compound_assignments;
   bool fold_consts, merge_strings, register_alloc, dce;
-  bool cxx_style_comments;
+  bool cxx_comments;
+  bool c_escape_char;
 };
 
 #define ARCHS \

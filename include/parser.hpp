@@ -205,6 +205,8 @@ class Parser {
   Token m_next; // next token / lookahead
   size_t m_pos = 0;
 
+  char get_escape_char() const { return m_cfg.c_escape_char ? '\\' : '*'; }
+
   // We use arena to barf our garbage out
   // Arena is deleted when Parser goes out-of-scope in main loop
   std::vector<std::unique_ptr<ast::Node>> m_arena{};

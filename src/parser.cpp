@@ -697,14 +697,19 @@ std::string Parser::escape_chars(Token lit)
 {
   std::string v;
   auto sv = lit.lexeme;
+  char esc = get_escape_char();
 
   for (auto it = sv.cbegin(); it != sv.cend(); it++) {
-    if (*it == '*') {
-      ++it;
+    File::ReportErrorOpts err_opts = {.loc=lit.loc, .off=size_t(it - sv.cbegin() - 1), .len=2};
+
+    if (*it == esc) {
+      ++it; err_opts.off += 1;
       if (it == sv.cend()) {
-        diag_error("stray escape character");
+        diag_error(err_opts, "stray escape character");
         return v;
       }
+
+      if (*it == esc) v.push_back(esc);
 
       switch (*it) {
       case '0': v.push_back('\0'); break;
@@ -712,12 +717,11 @@ std::string Parser::escape_chars(Token lit)
       case '(': v.push_back('{'); break;
       case ')': v.push_back('}'); break;
       case 't': v.push_back('\t'); break;
-      case '*': v.push_back('*'); break;
-      case '"': v.push_back('"'); break;
-      case '\'': v.push_back('\''); break;
       case 'n': v.push_back('\n'); break;
+      case '"': case '\'':
+        v.push_back(*it); break;
       default: {
-        diag_error({.loc=m_tok.loc, .off=size_t(it - sv.cbegin() - 1), .len=2}, "invalid escape character: '*{}'", *it);
+        diag_error(err_opts, "invalid escape character: '{}{}'", esc, *it);
         return v;
       }
       }

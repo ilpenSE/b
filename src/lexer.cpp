@@ -100,15 +100,17 @@ std::string_view op_text(TokenType t)
 
 Token Lexer::read_string(char indicator)
 {
+  char esc = m_cfg.c_escape_char ? '\\' : '*';
   size_t old_row = m_row, old_col = m_col, old_cur = m_cur;
   while (peek() != indicator) {
     if (m_cur >= m_buf.size()) {
+      // TODO: Predict the intent and then safely continue with a nice error message
       diag_error(old_row, old_col, "unterminated {} literal",
                  indicator == '"' ? "string" : "character");
       return {.type=TokenType::None, .loc={.row=old_row, .col=old_col}};
     }
     // blindly skip any char after escape char
-    if (peek() == '*') advance();
+    if (peek() == esc) advance();
     advance();
   }
 
@@ -175,7 +177,12 @@ void Lexer::skip_comments_or_whitespaces()
         advance(); // skip char in comment
       }
       continue;
-    } else if (m_cfg.cxx_style_comments && cursor_expect("//")) {
+    } else if (cursor_expect("//")) {
+      if (!m_cfg.cxx_comments) {
+        diag_error(start_row, start_col, "C++ comments (//) aren't supported");
+        diag_note(start_row, start_col, "Pass -fc++-comments to enable the extension");
+      } // To not barf out meaningless error messages, pretend that cxx comments are enabled
+
       while (1) {
         if (cursor_expect("\\") && !cursor_eol()) advance();
         if (cursor_expect("\n") || m_cur >= m_buf.size()) break;
@@ -215,12 +222,12 @@ Token Lexer::next()
       Location loc = {.row=m_row, .col=m_col};
 
       File::ReportErrorOpts err_opts = {.loc=loc, .len=ttext.size()};
-      bool b = m_cfg.classic_compound_assignments;
+      bool b = !m_cfg.c_compound_assignments;
       if ((b ? is_cassign_op : is_bassign_op)(ttype)) {
         diag_error(err_opts, "{}-style compound assignments aren't supported.",
                   b ? "C" : "B");
-        diag_note(err_opts, "Pass -f{}classic-compound-assignments to have {}-style compound assignments",
-                 b ? "no-" : "", b ? "C" : "B");
+        diag_note(err_opts, "Pass -f{}c-compound-assignments to have {}-style compound assignments",
+                 b ? "" : "no-", b ? "C" : "B");
         ttype = (b ? to_bassign_op : to_cassign_op)(ttype);
       }
 

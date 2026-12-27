@@ -28,12 +28,13 @@ struct {
 } flags;
 
 CompilerConfig cfg = {
-  .classic_compound_assignments = true,
+  .c_compound_assignments = false,
   .fold_consts    = true,
   .merge_strings  = false,
   .register_alloc = true,
   .dce            = false,
-  .cxx_style_comments = false,
+  .cxx_comments   = false,
+  .c_escape_char  = false,
 };
 
 constexpr flag::Table tbl{{
@@ -82,16 +83,21 @@ constexpr flag::Table tbl{{
   },
 
   {
-    .name="classic-compound-assignments", .desc="Make compound assignments like in classic B",
-    .bind=flag::Toggle{.set=&cfg.classic_compound_assignments},
+    .name="c-compound-assignments", .desc="Make compound assignments like in C",
+    .bind=flag::Toggle{.set=&cfg.c_compound_assignments},
   },
 
   {
-    .name="c++-style-comments", .desc="Support for C++ style (//) comments",
-    .bind=flag::Toggle{.set=&cfg.cxx_style_comments},
+    .name="c-escape-char", .desc="Make escape char like in C (\\)",
+    .bind=flag::Toggle{.set=&cfg.c_escape_char},
   },
 
   {
+    .name="c++-comments", .desc="Support for C++ style (//) comments",
+    .bind=flag::Toggle{.set=&cfg.cxx_comments},
+  },
+  {
+
     .name="fold-consts", .desc="Constant folding (not implemented yet)",
     .bind=flag::Toggle{.set=&cfg.fold_consts},
   },
