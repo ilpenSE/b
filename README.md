@@ -52,9 +52,10 @@ $ ./build/b --help
 
 ## Deviations
 
-- Word size is 64 bits. Because all modern computers are 64 bit.
-- "Libb" (standart library of B) isn't used or implemented, using libc instead.
-- Strings're terminated with `\0` (null-terminator) not `*e` (end-of-file) to interact with libc.
+- `[]` indexes by words, but pointer arithmetic works in bytes: `v[i] == *(v + i*8)` (Because addition is context-free in our compiler and if you want to make it like in C, you must know the type for arithmetics and B doesn't have types)
+- `[]` is *not* commutative: `v[i] != i[v]` because of the reason above. It'd be commutative if `v[i] == *(v + i)` is true
+- "Libb" (standard library of B) isn't used or implemented, using libc instead.
+- Strings're terminated with `*0` (null-terminator) not `*e` (end-of-string) to interact with libc.
 
 ## Optimizations
 

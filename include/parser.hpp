@@ -86,6 +86,7 @@ struct AutoVar;
   X(BinOp,      TokenType op; Node *lhs; Node *rhs; ) \
   X(Unary,      TokenType op; Node *operand; ) \
   X(Assign,     TokenType op; Node *target, *value; ) \
+  X(Index,      Node *base, *idx; ) \
   X(Deref,      Node *operand; ) \
   X(AddrOf,     Node *operand; ) \
   X(AutoDecl,   std::vector<AutoVar> vars; ) \
@@ -145,7 +146,7 @@ struct Node : NodeVariant {
   Location loc;
 
   constexpr bool is_lvalue() const
-  { return holds_one_of<Name, Deref>(*this); }
+  { return holds_one_of<Name, Deref, Index>(*this); }
 
   constexpr uint64_t get_const() const
   {
@@ -261,6 +262,8 @@ DIAG_LEVELS
       consume();
     }
   }
+
+  ast::Node *fold_const(ast::Node *node);
 
   ast::FunDef parse_func(std::string_view name, Location loc);
   ast::VarDef parse_global(std::string_view name, Location loc);

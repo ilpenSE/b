@@ -243,12 +243,19 @@ ast::Node *Parser::parse_return()
 {
   Location saved_loc = m_tok.loc;
   consume(); // return
+  if (!expect(TokenType::OParen)) {
+    diag_error("expected '(' before return value");
+    return nullptr;
+  }
+
   ast::Node *ret_val = nullptr;
-  if (!expect(TokenType::Semicolon)) {
+  if (!expect(TokenType::CParen)) {
     ret_val = parse_rvalue();
     if (!ret_val) return nullptr;
-    if (!expect(TokenType::Semicolon)) diag_error("expected ';' in return statement");
+    if (!expect(TokenType::CParen)) diag_error("expected ')' after return value");
   }
+
+  if (!expect(TokenType::Semicolon)) diag_error("expected ';' in return statement");
   return node(ast::ReturnStmt{ret_val}, saved_loc);
 }
 
@@ -336,40 +343,96 @@ ast::Node *Parser::parse_binary(int min_prec)
     ast::Node *rhs = parse_binary(prec + 1);
     if (!rhs) return nullptr;
 
-    if (rhs->is_const() && lhs->is_const()) {
-      auto l = lhs->get_const(), r = rhs->get_const();
-      uint64_t res = 0;
-      switch (op) {
-      case TokenType::Asterisk:    res = l * r; break;
-      case TokenType::Slash: {
-        if (r == 0) {
-          diag_warning({.loc=op_loc}, "division by zero is undefined behavior");
-          goto no_fold; // don't fold, give it to runtime to crash
-        }
-        res = l / r;
-      } break;
-      case TokenType::Mod:         res = l % r; break;
-      case TokenType::Plus:        res = l + r; break;
-      case TokenType::Minus:       res = l - r; break;
-      case TokenType::Shl:         res = l << (r & 63); break;
-      case TokenType::Shr:         res = l >> (r & 63); break;
-      case TokenType::LessThan:    res = l < r; break;
-      case TokenType::LessEq:      res = l <= r; break;
-      case TokenType::GreaterThan: res = l > r; break;
-      case TokenType::GreaterEq:   res = l >= r; break;
-      case TokenType::EqEq:        res = l == r; break;
-      case TokenType::NotEq:       res = l != r; break;
-      case TokenType::Ampersand:   res = l & r; break;
-      case TokenType::Pipe:        res = l | r; break;
-      default: break;
-      }
-
-      return node(ast::Number{(int64_t)res}, lhs->loc);
-    }
-  no_fold:
-    lhs = node(ast::BinOp{op, lhs, rhs}, lhs->loc);
+    auto *r = node(ast::BinOp{op, lhs, rhs}, op_loc);
+    auto *c = fold_const(r);
+    if (c) lhs = c;
+    else lhs = r;
   }
   return lhs;
+}
+
+ast::Node *Parser::fold_const(ast::Node *n)
+{
+  if (holds_one_of<ast::Char, ast::Number>(*n)) return n;
+
+  if (auto *v = std::get_if<ast::BinOp>(n)) {
+    if (!v->lhs->is_const() || !v->rhs->is_const()) return nullptr;
+    ast::Char   *lc = std::get_if<ast::Char>(v->lhs);
+    ast::Number *ln = std::get_if<ast::Number>(v->lhs);
+
+    ast::Char   *rc = std::get_if<ast::Char>(v->rhs);
+    ast::Number *rn = std::get_if<ast::Number>(v->rhs);
+
+    auto fold_binop = [&]<class T>(T l, T r) -> T {
+      switch (v->op) {
+      case TokenType::Asterisk:    return l * r;
+      case TokenType::Slash: {
+        if (r == 0) {
+          diag_warning({.loc=n->loc}, "division by zero is undefined behavior");
+          throw;
+          //return std::nullopt; // don't fold, give it to runtime to crash
+        }
+        return l / r;
+      };
+      case TokenType::Mod:         return l % r;
+      case TokenType::Plus:        return l + r;
+      case TokenType::Minus:       return l - r;
+      case TokenType::Shl:         return l << (r & 63);
+      case TokenType::Shr:         return l >> (r & 63);
+      case TokenType::LessThan:    return l < r;
+      case TokenType::LessEq:      return l <= r;
+      case TokenType::GreaterThan: return l > r;
+      case TokenType::GreaterEq:   return l >= r;
+      case TokenType::EqEq:        return l == r;
+      case TokenType::NotEq:       return l != r;
+      case TokenType::Ampersand:   return l & r;
+      case TokenType::Pipe:        return l | r;
+      default: break;
+      }
+      throw;
+    };
+
+    try {
+      if (lc) {
+        uint64_t l = lc->value, r;
+        if (rc) r = rc->value;
+        else r = rn->value;
+        return node(ast::Char{fold_binop(l, r)}, n->loc);
+      } else {
+        int64_t l = ln->value, r;
+        if (rc) r = rc->value;
+        else r = rn->value;
+        return node(ast::Number{fold_binop(l, r)}, n->loc);
+      }
+    } catch (...) {
+      return nullptr;
+    }
+
+    return nullptr;
+  }
+
+  if (auto *v = std::get_if<ast::Unary>(n)) {
+    if (!v->operand->is_const()) return nullptr;
+    ast::Char   *oc = std::get_if<ast::Char>(v->operand);
+    ast::Number *on = std::get_if<ast::Number>(v->operand);
+
+    auto fold_unary = [&]<class T>(T val) -> T {
+      switch (v->op) {
+      case TokenType::Minus: return ~val + 1;
+      case TokenType::Not: return !val;
+      default: unreachable();
+      }
+    };
+
+    if (oc) {
+      return node(ast::Char{fold_unary(oc->value)}, n->loc);
+    } else {
+      return node(ast::Number{fold_unary(on->value)}, n->loc);
+    }
+
+    return nullptr;
+  }
+  return nullptr;
 }
 
 ast::Node *Parser::parse_unary()
@@ -383,21 +446,6 @@ ast::Node *Parser::parse_unary()
     ast::Node *operand = parse_unary();
     if (!operand) return nullptr;
 
-    auto fold = [&]<std::integral T>(T val) -> T {
-      if (op == TokenType::Minus) return -val;
-      if (op == TokenType::Not)   return !val;
-      return 0;
-    };
-
-    if (op == TokenType::Minus || op == TokenType::Not) {
-      auto *folded = match<ast::Node *>(operand,
-                                        [&](ast::Number n) { return node(ast::Number{fold(n.value)}, op_loc); },
-                                        [&](ast::Char c)   { return node(ast::Char{fold(c.value)}, op_loc); },
-                                        [&](auto &)        { return nullptr; }
-                                       );
-      if (folded) return folded;
-    }
-
     if (op == TokenType::Inc || op == TokenType::Dec) {
       if (!operand->is_lvalue()) {
         diag_error({.loc=op_loc, .len=2}, "lvalue required in pre-{} operator",
@@ -406,7 +454,12 @@ ast::Node *Parser::parse_unary()
       return node(ast::IncDec{.prefix=true, .op=op, .value=operand}, op_loc);
     }
 
-    return node(ast::Unary{.op=op, .operand=operand}, op_loc);
+    auto *n = node(ast::Unary{.op=op, .operand=operand}, op_loc);
+    if (op == TokenType::Minus || op == TokenType::Not) {
+      auto *c = fold_const(n);
+      if (c) return c;
+    }
+    return n;
   }
   case TokenType::Asterisk: {
     Location op_loc = m_tok.loc;
@@ -492,10 +545,11 @@ ast::Node *Parser::parse_postfix()
       consume();
       e = node(ast::IncDec{.prefix=false, .op=op, .value=e}, e->loc);
     } else if (expect(TokenType::OBracket)) {
+      // v[1] == *(v + 1)
       ast::Node *idx = parse_rvalue();
-      if (!expect(TokenType::CBracket)) diag_error("expected ']' after expression");
       if (!idx) return e;
-      return node(ast::Deref{.operand=node(ast::BinOp{.op=TokenType::Plus, .lhs=e, .rhs=idx}, e->loc)}, e->loc);
+      if (!expect(TokenType::CBracket)) diag_error("expected ']' after expression");
+      return node(ast::Index{.base=e, .idx=idx}, e->loc);
     } else break;
   }
   return e;
@@ -572,6 +626,11 @@ static void dumper(const ast::Node *n, std::string &out, int depth)
     [&](const ast::Deref &d) {
       out += "Deref\n";
       dumper(d.operand, out, depth + 1);
+    },
+    [&](const ast::Index &d) {
+      out += "Index\n";
+      dumper(d.base, out, depth + 1);
+      dumper(d.idx,  out, depth + 1);
     },
     [&](const ast::Label &l) {
       out += "Label ";

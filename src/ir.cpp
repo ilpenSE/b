@@ -301,6 +301,22 @@ ir::PlaceOpt IR::lvalue_operand(ir::Function &fn, const ast::Node *n)
          }
        );
      },
+     [&](ast::Index d) -> ir::PlaceOpt {
+      auto base = expr_operand(fn, d.base);
+      if (!base) return std::nullopt;
+      auto idx = expr_operand(fn, d.idx);
+      if (!idx) return std::nullopt;
+
+      // Word size is 8 bytes, [] indexes by words:
+      ir::Operand off;
+      if (auto *c = std::get_if<ir::operand::Imm>(&*idx))
+        off = make_imm(c->imm * 8);
+      else
+        off = emit_binop(fn, ir::BinOp::Mult, *idx, make_imm(8));
+
+      auto addr = emit_binop(fn, ir::BinOp::Add, *base, off);
+      return ir::operand::Ptr{std::get<ir::operand::Reg>(addr)};
+     },
      [&](ast::Deref d) -> ir::PlaceOpt {
        auto res = expr_operand(fn, d.operand);
        if (!res) return std::nullopt;
@@ -404,12 +420,12 @@ ir::OperandOpt IR::expr_operand(ir::Function &fn, const ast::Node *n)
       emit_store(fn, *lhs, val);
       return val;
     },
-    [&](ast::Deref d) -> ir::OperandOpt {
+    [&](one_of<ast::Deref, ast::Index> auto const &) -> ir::OperandOpt {
       auto loc = lvalue_operand(fn, n);
       if (!loc) return std::nullopt;
       return emit_load(fn, *loc);
     },
-    [&](ast::AddrOf ao) -> ir::OperandOpt {
+    [&](const ast::AddrOf &ao) -> ir::OperandOpt {
       auto loc = lvalue_operand(fn, ao.operand);
       if (!loc) return std::nullopt;
       if (auto *p = std::get_if<ir::operand::Ptr>(&*loc)) {
@@ -417,7 +433,7 @@ ir::OperandOpt IR::expr_operand(ir::Function &fn, const ast::Node *n)
       }
       return emit_addrof(fn, *loc);
     },
-    [&](ast::Name ident) -> ir::OperandOpt {
+    [&](const ast::Name &ident) -> ir::OperandOpt {
       auto name = ident.name;
 
       auto s = fn.scope.lookup(name);
@@ -431,9 +447,8 @@ ir::OperandOpt IR::expr_operand(ir::Function &fn, const ast::Node *n)
           return emit_addrof(fn, ir::operand::Lbl{name});
         },
         [&](const ir::sym::Auto &v) {
-          ir::operand::Slt slot = {v.slot};
-          if (v.size) return emit_addrof(fn, slot);
-          else return emit_load(fn, slot);
+          if (v.size) return emit_addrof(fn, ir::operand::Slt{v.slot + (int)v.size - 1});
+          else return emit_load(fn, ir::operand::Slt{v.slot});
         },
         [&](const ir::sym::Param &v) {
           ir::operand::Slt slot = {v.slot};
@@ -445,7 +460,7 @@ ir::OperandOpt IR::expr_operand(ir::Function &fn, const ast::Node *n)
         }
       );
     },
-    [&](auto) -> ir::OperandOpt {
+    [&](const auto&) -> ir::OperandOpt {
       return const_operand(fn.scope, n);
     }
   );
