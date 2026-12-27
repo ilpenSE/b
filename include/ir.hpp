@@ -211,7 +211,7 @@ constexpr std::string_view to_string(BinOp bo)
 BINOPS
 #undef X
   }
-  return "Fuck C++ control flow analyzer";
+  return "<unknown>";
 }
 
 #define OPS \

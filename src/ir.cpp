@@ -1,8 +1,10 @@
 #include "ir.hpp"
-#define DEBUG 0
+#include "cfg.hpp"
 
 std::pair<const ir::Module &, const ir::Scope &> IR::generate(const ast::Program &program)
 {
+  // First pass for just names
+  // Because B allows implicit function calls/usage
   for (const auto &[name, fun] : program.functions) {
     auto &s = m_global.symbols[name];
     s = ir::sym::Function{};
@@ -15,9 +17,16 @@ std::pair<const ir::Module &, const ir::Scope &> IR::generate(const ast::Program
     s.loc = var.loc;
   }
 
+  // Second pass for real implementation
   for (const auto &[_, var] : program.globals)   define_global(var);
-
   for (const auto &[_, fun] : program.functions) define_function(fun);
+
+  // Third pass for DCE
+  if (m_cfg.dce) {
+    for (auto &[_, fn] : m_module.functions) {
+      cfg::dce(fn);
+    }
+  }
 
   return {m_module, m_global};
 }
@@ -137,13 +146,9 @@ void IR::generate_caselabel(ir::Function &fn, const ast::CaseLabel &s, Location 
   }
   auto &sc = fn.switches.back();
 
-  // This is MAGNITUDES BETTER THAN C++ SHIT
-//   if let Some(c) = const_operand(fn.scope, s.value) {
-//     auto v = std::get<ir::operand::Imm>(c).imm;
-//   } else return;
   auto fuck_cpp = const_operand(fn.scope, s.value);
   if (!fuck_cpp) return;
-  auto v = std::get_if<ir::operand::Imm>(&*fuck_cpp); // std::get, std::holds_alternative accepts reference btw.
+  auto v = std::get_if<ir::operand::Imm>(&*fuck_cpp);
   if (!v) {
     diag_error(loc, "case only accepts constants (number or char literal)");
     return;
@@ -272,8 +277,6 @@ void IR::define_global(const ast::VarDef &vd)
 
 ir::PlaceOpt IR::lvalue_operand(ir::Function &fn, const ast::Node *n)
 {
-  // The designer behind this explicit return types and shit
-  // should kill themselves because they're just a hindrance to humanity
   return match<ir::PlaceOpt>(n,
     [&](ast::Name id) -> ir::PlaceOpt {
       auto s = fn.scope.lookup(id.name);
@@ -282,7 +285,7 @@ ir::PlaceOpt IR::lvalue_operand(ir::Function &fn, const ast::Node *n)
         return std::nullopt;
       }
 
-       return match<ir::PlaceOpt>(*s, // son of a bitch compiler is addicted to ir::OperandOpt type so give it
+       return match<ir::PlaceOpt>(*s,
          [&](const ir::sym::Auto  &v)  { return ir::operand::Slt{v.slot}; },
          [&](const ir::sym::Param &v)  { return ir::operand::Slt{v.slot}; },
          [&](const ir::sym::Global &v) { return ir::operand::Glb{v.is_vector, id.name}; },

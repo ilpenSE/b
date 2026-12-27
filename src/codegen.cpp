@@ -1,6 +1,7 @@
 #include "codegen.hpp"
 #include "types.hpp"
 #include <set>
+#include "cfg.hpp"
 
 std::string Codegen::generate()
 {
@@ -26,23 +27,20 @@ std::string Codegen::generate()
     m_dialect->global(name);
     m_dialect->block(name);
 
-    m_dialect->comment("function prolog");
     gen_func_prolog(fn);
     nline();
+
+    auto seen = cfg::reachable_blocks(fn);
     for (size_t i = 0; i < fn.blocks.size(); i++) {
+      if (!seen[i]) continue;
+
       const auto &b = fn.blocks[i];
-
-      // TODO: implement proper control flow analyzer
-      // and elide unreachable blocks in -O1
-      if (b.label == "fn.unreachable") continue;
-
       as::Label lbl = {.idx=i};
       if (i != 0) m_dialect->label(lbl); // No need to generate entry block
       for (const auto &op : b.ops) emit_op(fn, lbl, op);
     }
 
     nline();
-    m_dialect->comment("function epilog");
     m_dialect->label(codegen::epilog_lbl);
     gen_func_epilog();
   }

@@ -22,7 +22,6 @@ private:
 
   void lea(const Operand &dst, const Operand &src);
 
-  // TODO: Factor out this scratch trick in these arithmetic operations
   void imul(const ir::Binary &b);
 
   // idiv_res = rax => result, rdx => mod

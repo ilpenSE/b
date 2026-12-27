@@ -106,8 +106,8 @@ void Codegen::load(const Operand &dst, const Operand &src)
   match(dst,
        [&](Reg r)        { load_to_reg(r, src); },
        [&](Mem m)        { load_to_mem(m, src); },
-       [&](as::External) { mov(dst, src); },
        [&](as::GlbSym)   { lea(dst, src); },
+       [&](as::External) { mov(dst, src); },
        [&](one_of<as::GlbAddr, as::StrAddr>auto const& a) { mov(a, src); },
        [&](auto&){ unreachable(); }
        );
@@ -208,7 +208,7 @@ void Codegen::arith(ir::BinOp op, const ir::Binary &b)
   auto rhs = make_operand(b.rhs);
   load(dst, make_operand(b.lhs));
 
-  if (arith_scratch(i, dst, rhs)) emit(Instr::Mov, dst, m_abi->scratch2);
+  arith_scratch(i, dst, rhs);
 }
 
 bool Codegen::scratch(const Reg &sc_reg, Instr instr, const Operand &dst, const Operand &src)
