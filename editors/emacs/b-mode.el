@@ -1,8 +1,10 @@
 ;;; Major Mode for B programming language -*- lexical-binding: t; -*-
 ;;; By: @ilpeN <https://github.com/ilpenSE>
 
-(defvar b-indent-offset 2
-  "Amount of space to indent a block (free to edit)")
+(defcustom b-indent-offset 2
+  "Amount of space to indent a block (free to edit)"
+  :type 'integer
+  :group 'languages)
 
 (defvar b-syntax-table
   (let ((st (make-syntax-table)))

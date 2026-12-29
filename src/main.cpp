@@ -103,7 +103,7 @@ constexpr flag::Table tbl{{
   },
 
   {
-    .name="dce", .desc="Dead code elimination (not implemented yet)",
+    .name="dce", .desc="Dead code elimination",
     .bind=flag::Toggle{.set=&cfg.dce},
   },
 

@@ -709,7 +709,10 @@ std::string Parser::escape_chars(Token lit)
         return v;
       }
 
-      if (*it == esc) v.push_back(esc);
+      if (*it == esc) {
+        v.push_back(esc);
+        continue;
+      }
 
       switch (*it) {
       case '0': v.push_back('\0'); break;

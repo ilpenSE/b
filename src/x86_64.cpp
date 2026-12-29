@@ -294,7 +294,7 @@ void Codegen::load_to_reg(const Reg &reg, const Operand &src)
     [&](one_of<as::StrAddr, as::GlbAddr>auto const &)  { emit(Instr::Lea, reg, src); },
     [&](one_of<as::StrSym, as::GlbSym>auto const&)     { emit(Instr::Mov, reg, src); },
     [&](const Mem &m)                                  { emit(Instr::Mov, reg, src); },
-    [&](auto &)                                        { todo(); }
+    [&](auto &)                                        { unreachable(); }
   );
 }
 

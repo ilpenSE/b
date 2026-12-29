@@ -1,6 +1,8 @@
 #include "ir.hpp"
 #include "cfg.hpp"
 
+static std::string normalize_str(const std::string &str);
+
 std::pair<const ir::Module &, const ir::Scope &> IR::generate(const ast::Program &program)
 {
   // First pass for just names
@@ -512,17 +514,26 @@ ir::Operand IR::make_str(const std::string &str)
   return ir::operand::Str{found ? i : (int)m_module.strings.size() - 1};
 }
 
+// Convert IR into human-readable language
+// Function, global and string names start with $
+// Register(Reg)/Memory(Slt) names start with % and following letter 'r' if register, 'm' if memory
+// Immediates have prefix #
+// Labels prefixed with .L
+// TODO: Write BNF of this language and make a parser for it
 std::string ir::Module::to_string(size_t indentation) const
 {
   std::string result;
+  static auto ap = [&]<typename... Args>(std::format_string<Args...> fmt, Args &&...args) {
+    format_append(result, fmt, std::forward<Args>(args)...);
+  };
 
   auto indent = [&](){ result.append(indentation, ' '); };
 
   for (auto &[name, data] : globals) {
-    format_append(result, "global {}", name);
+    ap("$global {}", name);
 
     if (data.is_vector) {
-      format_append(result, "[{}]", data.words);
+      ap("[{}]", data.words);
     }
 
     result += " = ";
@@ -531,7 +542,7 @@ std::string ir::Module::to_string(size_t indentation) const
       if (i < data.inits.size()) {
         result += data.inits[i].to_string();
       } else {
-        result += "Imm(0)";
+        result += "#0";
       }
     }
     result += "\n";
@@ -539,58 +550,81 @@ std::string ir::Module::to_string(size_t indentation) const
 
   result += "\n";
   for (auto &[name, ctx] : functions) {
-    format_append(result, "fn {}({}):\n", name, ctx.nparams);
+    ap("function ${}(#{}):\n", name, ctx.nparams);
     for (size_t i = 0; auto &block : ctx.blocks) {
-      format_append(result, "{}({}):\n", block.label, i);
+      ap(".L{}: // {}\n", i, block.label);
       for (auto &op : block.ops) {
         indent();
-        result += ir::to_string(op);
-        result += '(';
-
-        size_t start = result.size();
-        auto append_str = [&](std::string_view str){
-          if (result.size() != start) result += ", ";
-          result += str;
-        };
-
-        auto append = [&](const Operand &o){ append_str(o.to_string()); };
-        auto append_place = [&](const Place &o){ append_str(o.to_string()); };
 
         match(op,
           [&](const None   &v) {},
-          [&](const Load   &v) { append(v.dst); append_place(v.src); },
-          [&](const Store  &v) { append_place(v.dst); append(v.src); },
-          [&](const Ret    &v) { append(v.value); },
-          [&](const AddrOf &v) { append(v.dst); append_place(v.value); },
-          [&](const Jmp    &v) { append(v.block); },
-          [&](const Br     &v) { append(v.cond); append(v.then_b); append(v.else_b); },
+          [&](const Load   &v) {
+            ap("ldr {}, {}", v.dst, v.src.to_string());
+          },
+          [&](const Store  &v) {
+            ap("str {}, {}", v.dst.to_string(), v.src.to_string());
+          },
+          [&](const Ret    &v) {
+            ap("ret {}", v.value.to_string());
+          },
+          [&](const AddrOf &v) {
+            ap("lea {}, {}", v.dst, v.value.to_string());
+          },
+          [&](const Jmp    &v) {
+            ap("jmp {}", v.block);
+          },
+          [&](const Br     &v) {
+            ap("br {}, {}, {}", v.cond.to_string(), v.then_b, v.else_b);
+          },
           [&](const Call   &v) {
-            append(v.callee); append(v.retval);
-            for (auto &a : v.args) append(a);
+            ap("call {}, ${}(", v.retval, v.callee.name);
+            for (bool first = true; auto &a : v.args) {
+              if (!first) result += ", ";
+              ap("{}", a.to_string());
+              first = false;
+            }
+            result += ")";
           },
           [&](const Binary &v) {
-            append_str(ir::to_string(v.type));
-            append(v.dst); append(v.lhs); append(v.rhs);
+            ap("bin{} {}, {}, {}", v.type, v.dst, v.lhs.to_string(), v.rhs.to_string());
           },
           [&](const Unary  &v) {
-            append_str(ir::to_string(v.type));
-            append(v.dst); append(v.value);
+            ap("una{} {}, {}", v.type, v.dst, v.value.to_string());
           }
         );
 
-        result += ")\n";
+        result += "\n";
       }
       i++;
     }
     result += "\n";
   }
 
-  result += "\nstrings:\n";
+  result += "\nrodata:\n";
   for (size_t i = 0; auto &str : strings) {
     indent();
-    format_append(result, "{}: '{}'\n", i, str);
+    ap("$str{}: '{}'\n", i, normalize_str(str));
     i++;
   }
 
   return result;
+}
+
+static std::string normalize_str(const std::string &str)
+{
+  std::string r{};
+
+  for (char c : str) {
+    switch (c) {
+    case '\0':   r += "\\0"; break;
+    case '\x04': r += "\\e"; break;
+    case '\t':   r += "\\t"; break;
+    case '\n':   r += "\\n"; break;
+    case '\'':   r += "\\'"; break;
+    case '\\':   r += "\\\\"; break;
+    default: r += c;
+    }
+  }
+
+  return r;
 }

@@ -4,6 +4,7 @@
 #include <string>
 #include "parser.hpp"
 #include <unordered_map>
+#include <cctype>
 
 namespace ir {
 
@@ -109,6 +110,15 @@ OPERANDS
   struct Ptr { operand::Reg reg{}; };
 }
 
+} // namespace ir
+
+SPECIALIZE_FORMATTER_FOR(ir::operand::Reg, "%r{}", val.idx);
+SPECIALIZE_FORMATTER_FOR(ir::operand::Str, "$str{}", val.idx);
+SPECIALIZE_FORMATTER_FOR(ir::operand::Blk, ".L{}", val.idx);
+SPECIALIZE_FORMATTER_FOR(ir::operand::Slt, "%m{}", val.idx);
+SPECIALIZE_FORMATTER_FOR(ir::operand::Ptr, "[{}]", val.reg);
+
+namespace ir {
 using OperandVariant = variant_tail<
   void
   #define X(S, ...) , operand::S
@@ -122,11 +132,11 @@ struct Operand : OperandVariant {
 
   std::string to_string() const {
     return match(this,
-      [&](const one_of<ir::operand::Nam, ir::operand::Lbl, ir::operand::Glb> auto &v) {
-        return std::format("{}({})", v.to_string(), v.name);
-      },
-      [&](const ir::operand::Imm &v) { return std::format("Imm({})", v.imm); },
-      [&](const auto &v) { return std::format("{}({})", v.to_string(), v.idx); }
+      [&](const ir::operand::Lbl &v) { return std::format(".L{}", v.name); },
+      [&](const ir::operand::Glb &v) { return std::format("${}", v.name); },
+      [&](const ir::operand::Nam &v) { return std::format("${}", v.name); },
+      [&](const ir::operand::Imm &v) { return std::format("#{}", v.imm);  },
+      [&](const auto &v) { return std::format("{}", v); }
     );
   }
 };
@@ -144,7 +154,7 @@ struct Place : PlaceVariant {
 
   std::string to_string() const {
     if (auto it = std::get_if<operand::Ptr>(this); it) {
-      return std::format("Ptr({})", it->reg.idx);
+      return std::format("{}", *it);
     }
     return to_operand().to_string();
   }
@@ -544,4 +554,16 @@ public:
   std::pair<const ir::Module &, const ir::Scope &> generate(const ast::Program &program);
 
   DISABLE_COPY(IR)
+};
+
+template <class T>
+requires std::same_as<T, ir::BinOp> || std::same_as<T, ir::UnaryOp>
+struct std::formatter<T> : std::formatter<std::string> {
+  auto format(T val, std::format_context& ctx) const
+  {
+    std::string s{to_string(val)};
+    for (char &c : s)
+      c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return std::formatter<std::string>::format(s, ctx);
+  }
 };
